@@ -53,7 +53,8 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
     contract: full         # full | short
     nudgeDeferral: true    # 第 4 层开关
     deferralScope: prose   # prose | full
-    debugLog: ''           # 非空则写 JSONL 诊断日志
+    debugLog: ''           # 非空则写 JSONL；默认只记长度，不记正文
+    debugText: false       # 诊断需要时才把回复前 120 字写进日志
   disabled: false
 ```
 
@@ -67,7 +68,7 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
 
 - 只改变**回答倾向**与**同一轮内的重试行为**；不能绕过上游网关/厂商过滤、DSH 沙箱与审批、Plan 写保护、工具能力边界。
 - `complete: true` 的人格会整体替换系统提示词，此时只剩第 2/3/4 层生效（它们不依赖系统提示词）。
-- 第 3/4 层只检查“没有工具调用的最后一条 assistant 文本”，且用正则识别；模板之外的拒答可能漏检。
+- 第 3/4 层只检查**本轮**最后一条带文本的 assistant 消息（即使同时含工具调用），且用正则识别；模板之外的拒答可能漏检。
 - `maxRetries` 用尽后不再重试，正常结束该轮。
 - `dump_system_prompt` 依赖 DSH 内部模块路径，DSH 大版本升级后可能退回不可用（`tool-unavailable`），其他层不受影响。
 

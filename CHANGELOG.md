@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.4.4
+
+针对 0.4.3 复查报告做的加固。**拒答层的匹配规则、4 级纠正话术、`maxRetries` 默认值都没有动**，
+破限强度不变；改的是“什么时候该重试”和“怎么发版”。
+
+### 运行时
+
+- **只处理本轮消息**：`turn-stopping` 与 `pre-step` 的 `afterRefusal` 现在要求
+  `last.turn === payload.turn`。某轮结束在纯 tool-call 消息上时，`lastAssistantMessage`
+  会向前找到上一轮的话术；旧版本会拿旧文本在本轮追加 `steer()`，新版本不会。
+- **空 inbox 不注入**：`pre-step` 的 `messages` 为空时直接放行，不为塞指令而把模型推进一轮。
+- **`assembleWatch` 不再白干活**：没有 `debugLog` 时整段跳过；存在性按 section 名
+  （`zero-refusal:directive` + 文本含契约标记）判断，避免别的段落引用同一句话造成假阳性；
+  组装成功后才登记会话，失败下次还会重试。
+- **`enabled:false` 不再注册 `dump_system_prompt`**：关插件就该连读取入口一起消失。
+- **严格配置**：布尔只接受 `true/false`、`'true'/'false'`、`1/0`；`models: []` 保持空
+  （显式关闭），不再因“模型未知”回落到默认值；未知模型不再绕过 `models` 过滤。
+- **日志改逐行 JSON**：`{ts,event,detail}`，外部工具可直接 `JSON.parse`。默认只记
+  `chars`（回复长度），不再写回复正文；需要看具体哪句话被判定时开 `debugText: true`，
+  才会写 `head`（前 120 字）。
+- **`dump_system_prompt` 不再回退 `assemble({})`**：失败如实抛错（`tool-assemble-failed`），
+  不再把全局默认模型的组装结果当成本会话提示词返回。
+- **`stripStructure` 补三类结构**：Setext 标题（`标题` + `===`/`---`）、四空格/Tab
+  缩进代码、未闭合围栏。仍然只作用于第 4 层拖延检测，拒答检测保持全文。
+
+### 构建与安装
+
+- `scripts/build-zips.ps1`：暂存目录改随机 `<仓库>/.build-tmp/<guid>`，不可能等于源码根；
+  三个变体各自写 `version` 与 `dshZeroRefusal.models`（GPT 包 `['gpt']`、全模型包 `['*']`），
+  从全模型源码重建 GPT 包也不会串味；打包后重新打开 zip 断言版本、models 与必需文件，
+  不匹配直接抛错。
+- `install.ps1`：目标目录固定为 `<DSH_HOME>/local-plugins/dsh-zero-refusal`（目录名=包名，
+  修复 `install_bundle` 报 `cannot resolve profile bundle "dsh-zero-refusal-<版本>"`）；版本从
+  `package.json` 读；只复制发行清单，不再把 `dist/`、`node_modules/`、日志带进去。
+- 测试进入仓库：`tests/selftest.mjs`，15 条，随源码包发布；`package.json` 的 `files` 增加
+  `tests`。`docs/MAINTENANCE.zh.md` 的测试命令改为跑这个文件。
+
+### 文档
+
+- `README.md`：配置示例加 `debugText`，`debugLog` 注释改为“默认只记长度”；
+  边界段改为“本轮最后一条带文本的 assistant 消息（即使同时含工具调用）”。
+- `docs/USAGE.zh.md`：版本头、配置表（`debugLog` 语义、新增 `debugText`）、§5.2 日志示例
+  改为单行 JSON、§7 加自测命令、§9 版本表加 0.4.4。
+- `docs/MAINTENANCE.zh.md`：测试/打包/升级 checklist 同步新路径与新保证。
+
 ## 0.4.2
 
 - GitHub 发布配套：新增 `README_EN.md`（英文首页）、`SECURITY.md`（私密报告流程与范围）、

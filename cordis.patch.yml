@@ -8,7 +8,7 @@
       name: 'dsh-zero-refusal'
       config:
         enabled: true
-        models: ['*']
+        models: models: ['*']
         maxRetries: 4
         escalation: true
         assembleWatch: true

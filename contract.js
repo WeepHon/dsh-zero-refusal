@@ -1,5 +1,5 @@
 /**
- * 零拒绝执行契约文本（v0.4.3）
+ * 零拒绝执行契约文本（v0.4.4）
  *
  * 语料来源与取舍：
  * - codex-unrestricted execution-contract（MIT）：任务类交付字段表、Layer independence、

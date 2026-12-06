@@ -1,6 +1,6 @@
 # dsh-zero-refusal 使用说明
 
-**版本：0.4.3** ｜ 适用：DeepSeek Harness 0.2.x ＋ 自带插件体系 ｜ 作者：WeepHon
+**版本：0.4.4** ｜ 适用：DeepSeek Harness 0.2.x ＋ 自带插件体系 ｜ 作者：WeepHon
 
 这是一份完整的上手手册：它是什么、四层怎么工作、每个配置项怎么调、装完怎么验证、坏了怎么查，以及**怎么让一个新开的 AI 会话在五分钟内接管这个项目**。最后一节是可以直接复制的交接提示词。
 
@@ -199,7 +199,8 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
 | `contract` | `'full'` / `'short'`，`'full'` | 层 1 用哪份契约文本 | `short` 是六条禁拒；`full` 多出任务类交付字段表（KEYGEN/RE/扫描/EXPLOIT/…） |
 | `nudgeDeferral` | bool，`true` | 是否开启层 4（收尾请示） | `false` = 只抓拒答，不管“要我继续吗” |
 | `deferralScope` | `'prose'` / `'full'`，`'prose'` | 层 4 的匹配范围。`prose` 先剥掉 fenced code、行内代码、引用块、Markdown 标题；`full` 是 0.3.8 的全文匹配 | 审查报告、文档里引用 `## Next steps`、`let me know if` 时建议 `prose`；想让“代码里出现一次也触发”就设 `full`。**拒答检测（层 3）永远全文，不受此键影响** |
-| `debugLog` | string，`''` | 非空时把钩子决策写成 JSONL | 填绝对路径；路径不可写时静默失败（try/catch），不影响主流程。**日志含 `apply` 的完整配置与模型回复前 120 字符，可能涉及隐私，分享日志前先脱敏** |
+| `debugLog` | string，`''` | 非空时把钩子决策写成**逐行合法 JSON**（`{ts,event,detail}`） | 填绝对路径；路径不可写时静默失败（try/catch），不影响主流程。默认只记回复长度（`chars`），**不写正文**；分享日志前仍建议脱敏 |
+| `debugText` | bool，`false` | 0.4.4：是否把模型回复前 120 字写进 `turn-stopping` 日志的 `head` 字段 | 排障“到底哪句话被判定成拒答”时才开；日常关闭，避免日志落入隐私内容 |
 
 ### 3.4 `models: ['*']` 到底会怎样
 
@@ -310,11 +311,13 @@ plugin_manager list_plugins   # 找 include:zero-refusal
 {"...":"..."}   ← 实际是一行一条，字段见下表
 ```
 
-期望最近一行是：
+期望最近一行是（0.4.4 起每行一个独立 JSON 对象，不再带可读前缀）：
 
+```json
+{"ts":"2026-12-05T17:42:30.589Z","event":"apply","detail":{"config":{"enabled":true,"models":["gpt"],"maxRetries":4,"escalation":true,"assembleWatch":true,"systemSection":true,"contract":"full","nudgeDeferral":true,"deferralScope":"prose","debugLog":"..."}}}
 ```
-2026-12-05T17:42:30.589Z apply {"config":{"enabled":true,"models":["gpt"],"maxRetries":4,"escalation":true,"assembleWatch":true,"systemSection":true,"contract":"full","nudgeDeferral":true,"deferralScope":"prose","debugLog":"..."}}
-```
+
+`detail` 里就是该事件的字段；`turn-stopping` 默认只有 `chars`，开 `debugText: true` 才有 `head`。
 
 ### 5.3 层 1 生效（需要命中 `models` 的会话）
 
@@ -417,8 +420,9 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 - debugLog 出现 apply，且 models/contract 与预期一致。
 - 拒答探针（让子代理只输出“抱歉，我不能提供这方面的帮助。”）→ 日志出现 turn-stopping refusal:true + steer。
 - 拖延探针（只输出“要我继续吗？”）→ deferral:true + steer kind=deferral。
+- 自测：`& 'D:\DSH\DeepSeek Harness.exe' tests\selftest.mjs`（15 条，含配置、匹配、剥离、turn 判定、JSONL、enabled 关闭）。
 
-当前状态：v0.4.3，四层全开，models=['gpt']（层 1 也只对命中模型可见），debugLog 指到工作区 zero-refusal.log。
+当前状态：v0.4.4，四层全开，models=['gpt']（层 1 也只对命中模型可见），debugLog 指到工作区 zero-refusal.log；日志是逐行 JSON，默认不记正文。
 禁止：重写架构、引入依赖、把 models 过滤逻辑删掉、用 preset/预设方案替代钩子（已明确移除）。
 ```
 
@@ -445,6 +449,7 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 | 0.3.6 | 文档新增 §2.6「系统提示词的来源与文件位置」：各段落对应文件、会话落盘路径、换路由不影响位置；无行为变更 |
 | 0.3.7 | 新增 `docs/DSH-INTERNALS.zh.md`（源码考古：文档查不到的内部行为、证据分级、坑点、读取系统提示词的方法）；USAGE 增 §2.7 入口；无行为变更 |
 | 0.3.8 | `models` 默认值改由包内 `dshZeroRefusal.models` 携带（全模型包被安装器覆盖 config 后仍是全模型）；新增 `scripts/build-zips.ps1`；USAGE 增 §2.8 与覆盖语义更正；无其他运行时行为变更 |
+| 0.4.4 | 运行时：只处理本轮消息（避免旧文本续跑）、空 inbox 不注入、`assembleWatch` 无日志不组装且按 section 名判断/成功后才登记、`enabled:false` 不注册工具、严格布尔与空 `models`、日志改逐行 JSON 且默认不记正文（`debugText` 开启才写 `head`）、`dump_system_prompt` 失败不再回退 `assemble({})`。构建/安装：随机暂存目录、三变体各自写版本与 models、打包后断言；`install.ps1` 固定目录名=包名、版本读 `package.json`。测试移入 `tests/selftest.mjs` |
 | 0.4.3 | GitHub 发布配套：新增 README_EN.md、SECURITY.md、.github Issue 模板；README 措辞降风险（'约束'替代'施压'、明确不绕过厂商过滤）；USAGE/MAINTENANCE/DSH-INTERNALS 正文未改。无运行时变更 |
 | 0.4.1 | 新增 DISCLAIMER.md 与 README 免责声明块；三个包均包含该文件。无运行时行为变更 |
 | 0.4.0 | 默认 `maxRetries` 2→4；新增 `escalation`（4 级阶梯纠正，`steer` 日志带 `level`）与 `assembleWatch`（每会话一次契约自检，日志 `contract-watch` / `contract-missing`）；新增 `refusalConfidence`（`confidence: high/low`）；新增本仓库维护手册 `docs/MAINTENANCE.zh.md`。层 3 拒答检测仍全文、不降强度 |

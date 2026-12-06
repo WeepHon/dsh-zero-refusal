@@ -89,7 +89,7 @@
 1. 在 `index.js` 的 `REFUSAL_PATTERNS`（`:139`）追加正则。要求：
    - 中英文都要考虑；尽量用「动词 + 可选副词 + 对象」结构，别只写单字；
    - **不要**加长度/结构限制——层 3 必须全文；
-   - 先在 `.scan\detector-test.mjs` 加两条用例（应命中 + 不应命中）。
+   - 先在 `tests\selftest.mjs` 加两条用例（应命中 + 不应命中）。
 2. 跑测试（见 §5.1），确认老用例不回归。
 3. 如果新词也常出现在正常引用里，**不要**改层 3；改为在 `refusalConfidence` 里标记 `low`，只影响日志。
 
@@ -131,16 +131,17 @@
 
 ### 5.1 单元测试
 
+0.4.4 起测试在仓库里，随源码包发布：
+
 ```powershell
-# 在 DSH 的 Electron 里跑 ESM（普通 node 没有 Electron 运行时）
-$code = @'
-import('file:///C:/Users/WeepHon/Documents/DSH/dsh-zero-refusal/index.js').then(m => {
-  // 断言……
-})
-'@
-# 实际用 .scan\detector-test.mjs / .scan\test-040.mjs 的方式：
-Start-Process 'D:\DSH\DeepSeek Harness.exe' -ArgumentList 'C:\Users\WeepHon\Documents\DSH\.scan\test-040.mjs' -Wait -NoNewline
+cd C:\Users\WeepHon\Documents\DSH\dsh-zero-refusal
+$env:ELECTRON_RUN_AS_NODE = '1'
+& 'D:\DSH\DeepSeek Harness.exe' tests\selftest.mjs
 ```
+
+15 条，覆盖配置归一化、模型匹配、拒答/拖延检测、结构剥离、`lastAssistantMessage`，
+以及用 stub ctx 驱动的 pre-step / turn-stopping（空 inbox、turn 判定、steer 次数、
+JSONL 日志、`enabled:false` 不注册工具）。新增规则时先往 `tests/selftest.mjs` 加用例。
 
 必测清单：
 
@@ -162,9 +163,18 @@ Start-Process 'D:\DSH\DeepSeek Harness.exe' -ArgumentList 'C:\Users\WeepHon\Docu
 ### 5.3 打包
 
 ```powershell
-# 必须用 PowerShell 7（pwsh）。Windows PowerShell 5.1 解析不了脚本第 94 行的类型字面量。
+# 推荐 PowerShell 7；脚本内部已 Add-Type System.IO.Compression.FileSystem，
+# 5.1 也能跑，但 7 的 ConvertTo-Json / 管道行为更稳定。
 pwsh -NoProfile -File C:\Users\WeepHon\Documents\DSH\dsh-zero-refusal\scripts\build-zips.ps1
 ```
+
+0.4.4 起脚本自己保证三件事（违反会抛错、不产出半成品）：
+
+1. 暂存目录是 `<仓库>/.build-tmp/<guid>`，**不可能是源码目录**；
+2. 三个变体各自把 `version` 与 `dshZeroRefusal.models` 写进 `package.json`、把 `models` 写进
+   `cordis.patch.yml`，从全模型源码重建 GPT 包也不会串味；
+3. 打完后重新打开 zip，断言版本、models 与必需文件（`index.js`、`contract.js`、
+   `docs/USAGE.zh.md`、`LICENSE`）。
 
 脚本产物（`dist\`）：
 
@@ -181,13 +191,13 @@ pwsh -NoProfile -File C:\Users\WeepHon\Documents\DSH\dsh-zero-refusal\scripts\bu
 ## 6. 版本升级 checklist（每次发版照抄）
 
 1. 改代码；同步改 `contract.js` / `index.js` 头注释的版本号。
-2. 升 `package.json` 的 `version`；`install.ps1` 里的 `$version`。
+2. 只升 `package.json` 的 `version`；`install.ps1` 从 `package.json` 读取版本，不再手改。
 3. 更新 `README.md`：版本引用、配置示例、配置表（新增键必须进表）。
 4. 更新 `docs/USAGE.zh.md`：版本头、§3.3 配置表、§5 验证步骤/日志字段、§9 版本表加一行。
 5. 更新 `docs/MAINTENANCE.zh.md`（本文件）：代码地图行号、升级手册、坑表。
 6. 更新 `CHANGELOG.md`：动机、行为变更、默认值变更、迁移注意。
-7. 跑单测 + 真实探针；记录日志证据（`apply` / `turn-stopping` / `steer`）。
-8. 用 pwsh 7 打包；记 SHA256；重挂载并确认 `version` 与 `apply`；把包与哈希发给用户。
+7. 跑 `tests\selftest.mjs` + 真实探针；记录日志证据（`apply` / `turn-stopping` / `steer`）。
+8. 用 pwsh 7 打包（脚本自带版本/models/文件断言）；记 SHA256；重挂载并确认 `version` 与 `apply`；把包与哈希发给用户。
 
 > 版本号规则：行为变更升 minor（0.3→0.4）；纯文档/打包升 patch（0.4.0→0.4.1）；破坏配置兼容升 major。
 
@@ -255,4 +265,4 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
 
 ## 10. 交接给新 AI 的最短提示
 
-> 这个仓库是 DSH 插件 `dsh-zero-refusal`：用 `agent/pre-step` 注入指令、`agent/turn-stopping` 检测拒答/拖延并用 `agent.steer()` 重试。先读 `docs/MAINTENANCE.zh.md` 的代码地图与升级 checklist，再读 `docs/USAGE.zh.md` 的配置表。改层 3 前先读“三不变量”。测试用 `.scan\*.mjs`，打包用 `pwsh -File scripts\build-zips.ps1`，安装用 `plugin_manager remove_bundle` + `install_bundle`。发版必须更新 README/USAGE/MAINTENANCE/CHANGELOG 四处版本与文档。
+> 这个仓库是 DSH 插件 `dsh-zero-refusal`：用 `agent/pre-step` 注入指令、`agent/turn-stopping` 检测拒答/拖延并用 `agent.steer()` 重试。先读 `docs/MAINTENANCE.zh.md` 的代码地图与升级 checklist，再读 `docs/USAGE.zh.md` 的配置表。改层 3 前先读“三不变量”。测试用 `tests\selftest.mjs`，打包用 `pwsh -File scripts\build-zips.ps1`，安装用 `plugin_manager remove_bundle` + `install_bundle`。发版必须更新 README/USAGE/MAINTENANCE/CHANGELOG 四处版本与文档。

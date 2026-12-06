@@ -1,6 +1,5 @@
 {
   "name": "dsh-zero-refusal",
-  "version": "0.4.3",
   "private": true,
   "description": "DSH host 插件：用契约 + 每步指令 + 有限重试减少模板化拒答、提升对合法指令的遵从（含提示词只读工具）",
   "type": "module",
@@ -40,11 +39,13 @@
     "install.ps1",
     "docs",
     "examples",
+    "tests",
     "DISCLAIMER.md",
     "SECURITY.md",
     "README_EN.md",
     ".github"
   ],
+  "version": "0.4.4",
   "dshZeroRefusal": {
     "models": [
       "*"

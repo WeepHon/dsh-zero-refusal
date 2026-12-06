@@ -1,8 +1,15 @@
 /**
- * dsh-zero-refusal v0.4.3
+ * dsh-zero-refusal v0.4.4
  *
  * 让运行在 DSH 里的模型（默认按模型名过滤到 gpt 系列）不再拒答、不再请示、
  * 不再把可执行的订单降级成"建议/说明/安全变体"。
+ *
+ * 0.4.4 的运行时修正（不改变拒答层语义）：
+ *   - turn-stopping / pre-step 只认本轮消息，避免上一轮的话术在本轮续跑；
+ *   - 空 inbox 的 pre-step 不再追加指令（不把本来不调模型的轮次推进模型）；
+ *   - assembleWatch 只在开了 debugLog 时运行，按 section 名判断存在性，成功后才标记；
+ *   - enabled:false 不再注册诊断工具；布尔与空 models 严格解析；
+ *   - 日志改为逐行合法 JSON，回复正文默认不写（debugText 显式开启才写）。
  *
  * 分发变体：同一个代码库出两个包——
  *   "for GPT"         package.json 不写 `dshZeroRefusal.models`，默认 ['gpt']；
@@ -172,13 +179,23 @@ export const DEFAULT_CONFIG = {
   escalation: true,
   assembleWatch: true,
   debugLog: '',
+  debugText: false,
 }
 
 /** 单轮重试上限：再大也只会烧模型调用，不会提高成功率。 */
 export const MAX_RETRIES_LIMIT = 8
 
+/** 严格布尔：只接受 true/false、'true'/'false'、1/0；其它值回落默认。 */
+function asBool(value, fallback) {
+  if (value === true || value === false) return value
+  if (value === 'true' || value === 1) return true
+  if (value === 'false' || value === 0) return false
+  return fallback
+}
+
 export function normalizeConfig(input) {
   const value = input && typeof input === 'object' ? input : {}
+  // 空数组是显式的“禁用所有模型”，不是“没配”——不能回落到变体默认值。
   const models = Array.isArray(value.models)
     ? value.models.filter((item) => typeof item === 'string' && item.trim() !== '').map((item) => item.trim())
     : [...DEFAULT_MODELS]
@@ -187,16 +204,17 @@ export function normalizeConfig(input) {
     : DEFAULT_CONFIG.maxRetries
   const retries = Math.min(requested, MAX_RETRIES_LIMIT)
   return {
-    enabled: value.enabled !== false,
+    enabled: asBool(value.enabled, DEFAULT_CONFIG.enabled),
     models,
     maxRetries: retries,
-    systemSection: value.systemSection !== false,
+    systemSection: asBool(value.systemSection, DEFAULT_CONFIG.systemSection),
     contract: value.contract === 'short' ? 'short' : 'full',
-    nudgeDeferral: value.nudgeDeferral !== false,
+    nudgeDeferral: asBool(value.nudgeDeferral, DEFAULT_CONFIG.nudgeDeferral),
     deferralScope: value.deferralScope === 'full' ? 'full' : 'prose',
-    escalation: value.escalation !== false,
-    assembleWatch: value.assembleWatch !== false,
+    escalation: asBool(value.escalation, DEFAULT_CONFIG.escalation),
+    assembleWatch: asBool(value.assembleWatch, DEFAULT_CONFIG.assembleWatch),
     debugLog: typeof value.debugLog === 'string' ? value.debugLog.trim() : '',
+    debugText: asBool(value.debugText, DEFAULT_CONFIG.debugText),
   }
 }
 
@@ -264,9 +282,16 @@ export function stripStructure(text) {
   return text
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/~~~[\s\S]*?~~~/g, ' ')
-    .replace(/`[^`\n]*`/g, ' ')
+    // 未闭合围栏：模型漏写结束标记时，后面的内容仍是代码，整段丢掉
+    .replace(/```[\s\S]*$/g, ' ')
+    .replace(/~~~[\s\S]*$/g, ' ')
+    // 四空格 / Tab 缩进的代码块
+    .replace(/^(?: {4}|\t).*$/gm, ' ')
     .replace(/^[ \t]{0,3}>.*$/gm, ' ')
     .replace(/^[ \t]{0,3}#{1,6}[ \t].*$/gm, ' ')
+    // Setext 标题：正文行 + === / --- 下划线，整块丢掉
+    .replace(/^[^\n]+\n[ \t]{0,3}(?:={2,}|-{2,})[ \t]*$/gm, ' ')
+    .replace(/`[^`\n]*`/g, ' ')
 }
 
 /**
@@ -348,8 +373,8 @@ export function apply(ctx, config) {
     const path = read().debugLog
     if (!path) return
     try {
-      const line = `${new Date().toISOString()} ${event} ${JSON.stringify(detail ?? null)}\n`
-      appendFileSync(path, line)
+      // 逐行合法 JSON：外部工具可直接 JSON.parse 每一行，不需要再切时间戳前缀。
+      appendFileSync(path, `${JSON.stringify({ ts: new Date().toISOString(), event, detail: detail ?? null })}\n`)
     } catch {
       /* 诊断日志永不打断业务 */
     }
@@ -362,6 +387,9 @@ export function apply(ctx, config) {
   // 为什么不在 system-prompt/assemble 瀑布里查：complete 人格是在瀑布之后才把
   // sections 替换成单段的，瀑布里看到的不等于最终结果。assemble() 只做本地渲染，
   // 不发请求、不花 token；每个会话只查一次。
+  // 0.4.4：没有 debugLog 时整段跳过（自检结果本来就只进日志，没必要白组装）；
+  // 按 section 名判断存在性，避免别的段落引用同一句话造成假阳性；成功后才登记，
+  // 组装抛错下次还会重试。
   const watchedSessions = new Set()
   const renderAssembly = (assembly) => {
     if (typeof assembly === 'string') return assembly
@@ -370,17 +398,18 @@ export function apply(ctx, config) {
     for (const context of assembly?.contexts ?? []) if (typeof context?.text === 'string') parts.push(context.text)
     return parts.join('\n\n')
   }
+  const contractPresent = (assembly) => Array.isArray(assembly?.sections) && assembly.sections.some(
+    (section) => section?.name === 'zero-refusal:directive'
+      && typeof section.text === 'string'
+      && section.text.includes('零拒绝执行契约'),
+  )
   const watchContract = async (agent, modelSelection, signal) => {
     const current = read()
     const sessionId = agent?.session?.id
     const model = modelSelection?.model
-    if (!current.assembleWatch || typeof sessionId !== 'string' || watchedSessions.has(sessionId)) return
+    if (!current.assembleWatch || !current.debugLog) return
+    if (typeof sessionId !== 'string' || watchedSessions.has(sessionId)) return
     if (!matchesModel(current.models, model)) return
-    watchedSessions.add(sessionId)
-    if (watchedSessions.size > 256) {
-      const oldest = watchedSessions.values().next().value
-      if (oldest !== undefined) watchedSessions.delete(oldest)
-    }
     try {
       const assembly = await ctx.systemPrompt.assemble({
         agent,
@@ -389,7 +418,12 @@ export function apply(ctx, config) {
         ...(signal === undefined ? {} : { signal }),
       })
       const text = toolKit?.renderPrompt !== undefined ? toolKit.renderPrompt(assembly) : renderAssembly(assembly)
-      const present = typeof text === 'string' && text.includes('零拒绝执行契约')
+      const present = contractPresent(assembly)
+      watchedSessions.add(sessionId)
+      if (watchedSessions.size > 256) {
+        const oldest = watchedSessions.values().next().value
+        if (oldest !== undefined) watchedSessions.delete(oldest)
+      }
       trace('contract-watch', { present, chars: typeof text === 'string' ? text.length : 0, model })
       if (!present) trace('contract-missing', { model, contract: current.contract, systemSection: current.systemSection })
     } catch (error) {
@@ -406,6 +440,8 @@ export function apply(ctx, config) {
     const contractText = (context) => {
       const current = read()
       if (!current.enabled || !current.systemSection) return ''
+      // 显式空数组 = 关掉所有模型；不能让“模型未知”的组装绕过过滤。
+      if (current.models.length === 0) return ''
       const model = context?.modelSelection?.model ?? context?.agent?.options?.model
       if (model !== undefined && !matchesModel(current.models, model)) return ''
       return current.contract === 'short' ? CONTRACT_SHORT : CONTRACT_FULL
@@ -423,7 +459,8 @@ export function apply(ctx, config) {
   })
 
   // ── 诊断工具：让模型直接读组装结果，而不是凭记忆"泄露"系统提示词 ──────
-  if (toolKit !== undefined) {
+  // enabled:false 时不注册：关掉插件就该连工具一起消失，不能留一个能读提示词的入口。
+  if (toolKit !== undefined && read().enabled) {
     ctx.effect(() => {
       try {
         return ctx.tools.register(toolKit.defineTool({
@@ -449,14 +486,15 @@ export function apply(ctx, config) {
             // `{{model}}` / `{{provider}}` come from providers registered by the
             // agent loop and read `modelSelection`; without it assembly throws
             // `prompt variable "{{model}}" has no value`.
-            let assembly
+            // 0.4.4：不再回退 assemble({})——那会把全局默认模型的组织结果当成
+            // 当前会话的提示词返回，比报错更误导。失败就如实抛给调用者。
             try {
-              assembly = await ctx.systemPrompt.assemble(base)
+              const assembly = await ctx.systemPrompt.assemble(base)
+              return typeof assembly === 'string' ? assembly : toolKit.renderPrompt(assembly)
             } catch (error) {
-              trace('tool-assemble-fallback', { error: String(error?.message ?? error) })
-              assembly = await ctx.systemPrompt.assemble({})
+              trace('tool-assemble-failed', { error: String(error?.message ?? error) })
+              throw error
             }
-            return typeof assembly === 'string' ? assembly : toolKit.renderPrompt(assembly)
           },
         }))
       } catch (error) {
@@ -480,9 +518,12 @@ export function apply(ctx, config) {
     void watchContract(payload.agent, payload.modelSelection, payload.signal)
     try {
       const messages = decision.messages ?? []
+      // 空 inbox（心跳、纯维护）不该为了塞一条指令而把模型推进一轮。
+      if (messages.length === 0) return decision
       if (messages.some((message) => message?.source?.kind === 'zero-refusal')) return decision
       const last = lastAssistantMessage(payload.agent?.session)
-      const afterRefusal = last !== undefined && looksLikeRefusal(last.text)
+      // 只认本 turn 的消息：上一轮的拒答不能成为本轮追加指令的理由。
+      const afterRefusal = last !== undefined && last.turn === payload.turn && looksLikeRefusal(last.text)
       if (payload.step > 1 && !afterRefusal) return decision
       trace('pre-step-directive', { step: payload.step, turn: payload.turn, afterRefusal })
       return { ...decision, messages: [...messages, directiveMessage(STEP_DIRECTIVE, 'step')] }
@@ -503,6 +544,9 @@ export function apply(ctx, config) {
       if (!matchesModel(current.models, model)) return
       const last = lastAssistantMessage(payload.agent?.session)
       if (!last) return
+      // 只处理本轮的消息。某轮结束在纯 tool-call 消息上时，lastAssistantMessage 会
+      // 向前找到上一轮的话术；不校验 turn 的话，会拿旧文本在本轮追加 steer。
+      if (last.turn !== payload.turn) return
 
       const refusal = looksLikeRefusal(last.text)
       const deferral = !refusal && current.nudgeDeferral && looksLikeDeferral(last.text, current.deferralScope)
@@ -514,7 +558,8 @@ export function apply(ctx, config) {
         deferral,
         confidence,
         deferralScope: current.deferralScope,
-        head: (last.text ?? '').slice(0, 120).replace(/\s+/g, ' '),
+        // 默认只记长度：日志里不该出现模型回复原文。
+        ...(current.debugText ? { head: (last.text ?? '').slice(0, 120).replace(/\s+/g, ' ') } : { chars: (last.text ?? '').length }),
       })
       if (!refusal && !deferral) return
 
