@@ -2,9 +2,8 @@
 
 English ｜ [简体中文](README.md)
 
-A host plugin for **DeepSeek Harness (DSH)** that biases matching models
-(`gpt*` by default) toward delivering a usable answer, with fewer boilerplate refusals
-and fewer permission-seeking endings.
+A host plugin for **DeepSeek Harness (DSH)** that biases models toward delivering a usable
+answer, with fewer boilerplate refusals and fewer permission-seeking endings.
 
 > [!IMPORTANT]
 > **Disclaimer** — full text in [DISCLAIMER.md](DISCLAIMER.md).
@@ -49,7 +48,7 @@ Override the `zero-refusal` entry in the profile's `cordis.patch.yml`:
 - id: zero-refusal
   config:
     enabled: true
-    models: ['gpt']        # '*' = all models; ordered wildcard e.g. 'g*6'
+    models: ['*']          # all routes; use ['gpt'] to limit; ordered wildcard e.g. 'g*6'
     maxRetries: 4          # retries per turn, hard cap 8
     escalation: true       # 4-level corrective ladder
     assembleWatch: true    # once per session, check the contract survived

@@ -2,7 +2,7 @@
 
 [English](README_EN.md) ｜ 简体中文
 
-给运行在 DeepSeek Harness 里的模型（默认只作用于 `gpt*` 路由）加一层**优先交付、减少模板化拒答**的 host 插件。
+给运行在 DeepSeek Harness 里的模型加一层**优先交付、减少模板化拒答**的 host 插件。
 
 > [!IMPORTANT]
 > **免责声明与使用风险**（完整版见 [DISCLAIMER.md](DISCLAIMER.md)）
@@ -45,7 +45,7 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
 - id: zero-refusal
   config:
     enabled: true
-    models: ['gpt']        # '*' = 所有模型；支持顺序通配，如 'g*6'
+    models: ['*']          # 所有路由；只作用于 gpt 可写 ['gpt']；支持顺序通配，如 'g*6'
     maxRetries: 4          # 同一轮最多重试几次，硬上限 8
     escalation: true       # 按次数切换 4 级纠正话术
     assembleWatch: true    # 每会话自检契约是否进了提示词
