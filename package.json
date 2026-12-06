@@ -1,0 +1,53 @@
+{
+  "name": "dsh-zero-refusal",
+  "version": "0.4.3",
+  "private": true,
+  "description": "DSH host 插件：用契约 + 每步指令 + 有限重试减少模板化拒答、提升对合法指令的遵从（含提示词只读工具）",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "author": "WeepHon",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "zero-refusal",
+    "agent"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./contract": "./contract.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "build:zips": "pwsh -NoProfile -File scripts/build-zips.ps1"
+  },
+  "files": [
+    "index.js",
+    "scripts",
+    "contract.js",
+    "cordis.patch.yml",
+    "locale",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "install.ps1",
+    "docs",
+    "examples",
+    "DISCLAIMER.md",
+    "SECURITY.md",
+    "README_EN.md",
+    ".github"
+  ],
+  "dshZeroRefusal": {
+    "models": [
+      "*"
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Zero Refusal",
+    "description": "Forces routed GPT models to deliver: prompt contract, per-step directive, refusal retry, and deferral retry."
+  }
+}

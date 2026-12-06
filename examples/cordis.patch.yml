@@ -1,0 +1,28 @@
+# Example: override the bundle config from a profile's cordis.patch.yml.
+# Merge this snippet into ~/.dsh/profiles/<profile>/cordis.patch.yml.
+# Re-toggle the plugin afterwards (set_plugin false -> true) so `apply` rereads it.
+
+- id: zero-refusal
+  config:
+    enabled: true
+    # Substring match, case-insensitive. '*' matches every model.
+    # Keep ['gpt'] so deepseek routes are untouched.
+    models: ['gpt']
+    # How many times one turn may be steered after a refusal or a deferral.
+    # 0.4.0 default is 4; hard cap is 8.
+    maxRetries: 4
+    # 0.4.0: escalate the corrective wording (1..4) instead of repeating one sentence.
+    escalation: true
+    # 0.4.0: once per session, assemble the prompt and log whether the contract made it in.
+    assembleWatch: true
+    # Set false to disable layer 1 (the system-prompt section).
+    systemSection: true
+    # 'full' (task-class deliverable table) or 'short' (six rules).
+    contract: full
+    # Layer 4: nudge the model when it ends by asking for permission.
+    nudgeDeferral: true
+    # 'prose' strips code/quotes/headings before layer-4 matching; 'full' is the 0.3.8 behavior.
+    deferralScope: prose
+    # Non-empty = append one JSON line per hook. Point it somewhere writable.
+    debugLog: 'C:/Users/WeepHon/.dsh/zero-refusal.log'
+  disabled: false
