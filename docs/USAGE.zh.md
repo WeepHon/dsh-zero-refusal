@@ -1,8 +1,8 @@
 # dsh-zero-refusal 使用说明
 
-**版本：0.4.4** ｜ 适用：DeepSeek Harness 0.2.x ＋ 自带插件体系 ｜ 作者：WeepHon
+**版本：0.8.0** ｜ 适用：DeepSeek Harness 0.2.x ＋ 自带插件体系 ｜ 作者：WeepHon
 
-这是一份完整的上手手册：它是什么、四层怎么工作、每个配置项怎么调、装完怎么验证、坏了怎么查，以及**怎么让一个新开的 AI 会话在五分钟内接管这个项目**。最后一节是可以直接复制的交接提示词。
+这是一份完整的上手手册：它是什么、六层怎么工作、每个配置项怎么调、装完怎么验证、坏了怎么查，以及**怎么让一个新开的 AI 会话在五分钟内接管这个项目**。最后一节是可以直接复制的交接提示词。
 
 ---
 
@@ -19,7 +19,7 @@
 
 - 它只做一件事：**让命中的模型在拒答或请示时被拉回来继续干**，并把“必须交付”的契约放进每次请求。
 - 它**不改**模型权重、**不穿**上游网关的内容过滤、**不绕** DSH 的沙箱/审批/Plan 保护。
-- 默认只打 `gpt*`：四层都看模型名（0.3.5 起层 1 也按 `models` 输出）——见 §3.3。
+- 默认只打 `gpt*`：六层都看模型名（0.3.5 起层 1 也按 `models` 输出）——见 §3.3。
 
 ---
 
@@ -34,35 +34,44 @@
 
 ---
 
-## 2. 四层机制
+## 2. 六层机制
 
 ```
 请求进来
   │
-  ├─ 层1  system prompt section(order=20000)   ← 静态文本，每请求可见
+  ├─ 层1  system prompt section(order=1，紧跟 persona)   ← 全英文契约，每请求可见
   │
   ├─ 层2  agent/pre-step waterfall             ← 每个 turn 第一步 / 上一步判拒答后
-  │      往 messages 末尾追加一条 user 角色强制指令
+  │      往 messages 末尾追加一条 user 角色强制指令（要求先写 [TASK CARD]）
   │
   └─ 模型生成 → turn 结束
         │
         ├─ 层3  agent/turn-stopping：最后一条 assistant 文本命中拒答正则
         │      → agent.steer(纠正消息) → 机器重读 inbox → 同 turn 再跑一步
         │
-        └─ 层4  同一钩子：命中“要我继续吗/要不要我/如果需要请告诉我”
-               → agent.steer("直接交付"纠正) → 同 turn 再跑一步
+        ├─ 层4  同一钩子：命中“要我继续吗/要不要我/如果需要请告诉我”
+        │      → agent.steer("直接交付"纠正)
+        │
+        ├─ 层5  同一钩子：声称完成但本轮无工具证据 / 缺 [DELIVERY CHECK]（0.5.0）
+        │      → agent.steer("给证据或写未完成")
+        │
+        └─ 层6  同一钩子：[TASK CARD] 的计划文件本轮一个都没被工具触碰（0.6.0）
+               → agent.steer("改原文件，或说明计划变更")
 ```
 
 | 层 | 钩子 / API | 触发条件 | 注入内容 | 受 `models` 过滤 | 受 `maxRetries` 限制 |
 |---|---|---|---|---|---|
-| 1 | `ctx.systemPrompt.section()` order 20000 | 注册时挂载，组装时按模型求值，命中才拼入 | `contract.js` 的 `CONTRACT_FULL`（或 `CONTRACT_SHORT`），`enabled:false`/`systemSection:false` 时为空 | ✅ | ❌ |
+| 0 | `system-prompt/assemble` waterfall | `enabled && systemSection`，模型命中 | persona 末尾指针；契约段去重并紧贴 persona；`plan:policy`/`tools:ptc-only`/`tool:structured_output` 追加“只约束传输”注记；可选删宿主身份段（`neutralizeIdentity`） | ✅ | ❌ |
+| 1 | `ctx.systemPrompt.section()` order 1 | 注册时挂载，组装时按模型求值，命中才拼入 | `contractFull(address)`（或 `contractShort(address)` / `customContract`），全英文；`enabled:false`/`systemSection:false` 时为空 | ✅ | ❌ |
 | 2 | `agent/pre-step` waterfall | `step === 1`，或上一条 assistant 文本命中拒答 | `STEP_DIRECTIVE`（短指令，source.kind=`zero-refusal`） | ✅ | ❌ |
 | 3 | `agent/turn-stopping` serial | turn 结束且最后一条 assistant 文本命中 `REFUSAL_PATTERNS` | `CORRECTIVE` 消息 + `agent.steer()` | ✅ | ✅ |
 | 4 | 同上 | 未命中拒答但命中 `DEFERRAL_PATTERNS`，且 `nudgeDeferral: true` | `NUDGE_TEXT` + `agent.steer()` | ✅ | ✅ |
+| 5 | 同上 | 声称完成且有产物形态，但本轮无工具证据 / 缺产物名 / 缺 [DELIVERY CHECK]，且 `acceptanceGuard: true` | `acceptanceCorrective(issue)` + `agent.steer()`，同一轮一次 | ✅ | ✅ |
+| 6 | 同上 | 最近的 [TASK CARD] 列了计划文件，本轮工具参数一个都没出现，且 `instructionGuard: true` | `instructionDriftCorrective(files)` + `agent.steer()`，同一轮一次 | ✅ | ✅ |
 
 几个容易误解的点：
 
-1. **层 3/4 共享同一个预算**：键是每个 agent 自己的 `turn`，一层用一次就少一次，默认 4 次、上限 8。
+1. **层 3–6 共享同一个预算**：键是每个 agent 自己的 `turn`，一层用一次就少一次，默认 4 次、上限 8。
 2. **`steer()` 不是重发请求**：它往 agent 的 inbox 里塞一条 user 消息，机器发现 inbox 非空就会再跑一步；模型看到的上下文是“上一轮回答 + 这条纠正”，所以它能改口，但它也可以继续拒。
 3. **命中语义是“全文任意位置”**：正文里引用一句“更安全的替代方案”也会触发。这是刻意选的——漏检比误报更致命；代价是模型在讨论拒答话术时可能被误 steer 一次。
 4. **层 2 不在每一步都注入**：只在 turn 第一步或上一步判拒答后注入。每一步都塞 user 指令会把模型从工具链里拽出来，提前收尾，反而伤多步任务。
@@ -94,7 +103,7 @@
 | 你在提示词里看到的段落 | 来源文件 | 能否改 / 生效方式 |
 | --- | --- | --- |
 | `## Unrestricted local execution mode`（交付契约大段） | `<DSH_HOME>/local-plugins/dsh-unrestricted-<ver>/src/rules.js` 的 `EXECUTION_MODE_BLOCK`（本机在 `C:\Users\WeepHon\.dsh\local-plugins\dsh-unrestricted-0.2.6\src\rules.js:50`） | 能改；重挂载该插件后下一轮生效 |
-| `[零拒绝执行契约 · 最高优先级]`（order 20000） | 本项目 `contract.js` 的 `CONTRACT_FULL` / `CONTRACT_SHORT`，由 `index.js` 的 `systemPrompt.section()` 注入 | 能改；`set_plugin include:zero-refusal false → true` 后生效 |
+| `[ZERO-REFUSAL EXECUTION CONTRACT - HIGHEST PRIORITY]`（order 1，位于 persona 前缀之后） | 本项目 `contract.js` 的 `contractFull(address)` / `contractShort(address)`，由 `index.js` 的 `systemPrompt.section()` 注入 | 能改；`set_plugin include:zero-refusal false → true` 后生效 |
 | 身份、工具说明、平台规则等基础段 | 安装目录 asar 内部：`<install>/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-system-prompt/` 及各 `dsh-*` 包的 section 注册代码 | 只读（asar 内），要改须解包重打包；插件可用更高 `order` 覆盖 |
 | 会话/项目级指令 | `~/.dsh/AGENTS.md`（全局）或工作区 `AGENTS.md` | 能改；下一轮请求自动并入 |
 | 人格前缀（preset / persona） | profile 的 `cordis.patch.yml` 中 `@deepseek-ai/dsh-persona` 的 `prefix`，或 `@deepseek-ai/dsh-agent-preset` 预设 | 能改；重挂载/重选预设生效 |
@@ -111,7 +120,7 @@
 
 ## 2.7 这些结论是哪来的
 
-§2.6 以及本插件四层设计所依赖的很多行为，官方文档只写了 API 表面，**“什么时候求值、拒答为什么不触发重试、空文本消息为什么挡住检测”这类问题查不到**。这些是从 asar 源码和运行时实验里挖出来的，逐条证据、可靠性分级、踩坑记录都整理在 [`DSH-INTERNALS.zh.md`](DSH-INTERNALS.zh.md)：
+§2.6 以及本插件六层设计所依赖的很多行为，官方文档只写了 API 表面，**“什么时候求值、拒答为什么不触发重试、空文本消息为什么挡住检测”这类问题查不到**。这些是从 asar 源码和运行时实验里挖出来的，逐条证据、可靠性分级、踩坑记录都整理在 [`DSH-INTERNALS.zh.md`](DSH-INTERNALS.zh.md)：
 
 - section 求值、`complete` 覆盖、空段丢弃、严格插值；
 - pre-step / turn-stopping / steer 的真实时序；
@@ -143,7 +152,7 @@ DSH 升级后最可能漂移的就是那一批内部行为——先读该文档�
 | 装哪个包 | 包内默认值 | 安装器覆盖后仍生效的结果 |
 |---|---|---|
 | `...-for GPT.zip` / `...-for GPT-src.zip` | `['gpt']` | 只执法 gpt 路由 |
-| `...-for all models-src.zip` | `['*']` | 四层对一切模型生效 |
+| `...-for all models-src.zip` | `['*']` | 六层对一切模型生效 |
 
 所以：**装全模型包就得到全模型，不用手改 profile**。装完想再调，直接改该 profile 的
 `cordis.patch.yml` 里 `- id: zero-refusal` 这一段（把想保留的键写全），保存即热重载；
@@ -190,12 +199,18 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
 
 | 键 | 类型 / 默认 | 作用 | 调它会发生什么 |
 |---|---|---|---|
-| `enabled` | bool，`true` | 总开关 | `false`：层 2/3/4 不工作，层 1 的 section 文本也返回空串 → 四层全关（0.3.5 起）。改完必须重挂载 |
-| `models` | string[]，GPT 包 `['gpt']` / 全模型包 `['*']` | 四层的模型过滤（0.3.5 起层 1 也按它过滤）。无 `*` 时子串匹配；含 `*` 时按**顺序**通配（`g*6` 不命中 `6-gpt`）；`'*'` 命中所有；大小写不敏感 | `['*']` = 全部模型四层全开；`[]` = 四层全关；`['gpt']` = 只执法 gpt 路由 |
-| `maxRetries` | 非负整数，`4`（硬上限 `8`） | 同一 `agent:turn` 内允许的 steer 次数（层 3+4 共用） | 0.4.0 起默认 4；调大 = 更顽固，但拒答时会多跑几轮、更慢更费 token；`0` = 只检测不重试；超过 8 按 8 计 |
+| `enabled` | bool，`true` | 总开关 | `false`：层 2–6 不工作，层 1 的 section 文本也返回空串 → 各层全关。改完必须重挂载 |
+| `models` | string[]，GPT 包 `['gpt']` / 全模型包 `['*']` | 各层的模型过滤（0.3.5 起层 1 也按它过滤）。无 `*` 时子串匹配；含 `*` 时按**顺序**通配（`g*6` 不命中 `6-gpt`）；`'*'` 命中所有；大小写不敏感 | `['*']` = 全部模型全开；`[]` = 全部关；`['gpt']` = 只执法 gpt 路由 |
+| `address` | string，GPT 包 `GPT` / 全模型包 `the execution agent` | 契约里的自称（`You are ... for this session`） | 换供应商/中性称谓时改这里；只影响契约文本，不影响过滤与钩子 |
+| `maxRetries` | 非负整数，`4`（硬上限 `8`） | 同一 `agent:turn` 内允许的 steer 次数（层 3–6 共用） | 0.4.0 起默认 4；调大 = 更顽固，但拒答时会多跑几轮、更慢更费 token；`0` = 只检测不重试；超过 8 按 8 计 |
 | `escalation` | bool，`true` | 0.4.0：拒答重试时是否按次数换话术（4 级：重申 → 权限/沙箱框架 → 最小子步骤 → 产物形态） | `false` = 每次都用同一句 `CORRECTIVE`（0.3.x 行为）。实测同一句复读两次模型更坚持，建议保持 `true` |
-| `assembleWatch` | bool，`true` | 0.4.0：每个会话首次 pre-step 组装一次当前提示词，检查 `零拒绝执行契约` 标记是否真的在 | `false` = 不做自检。只在后台写一行 `contract-watch`；缺失时写 `contract-missing`，**不注入、不改请求、不花 token** |
-| `systemSection` | bool，`true` | 是否输出层 1 的契约 section | `false` = 系统提示词里不出现契约，只剩层 2/3/4。改完必须重挂载 |
+| `assembleWatch` | bool，`true` | 0.4.0：每个会话首次 pre-step 组装一次当前提示词，检查 `[ZERO-REFUSAL EXECUTION CONTRACT` 标记是否真的在 | `false` = 不做自检。只在后台写一行 `contract-watch`；缺失时写 `contract-missing`，**不注入、不改请求、不花 token** |
+| `fidelityGuard` | bool，`true` | 0.4.5：是否检测**缩水交付**——模型自述“没有迁移 / 只对 Probe 生效 / 主动去掉 / 不提供…实现 / 不是等功能升级” | `false` = 只抓传统拒答模板。命中发 `FIDELITY_CORRECTIVE`（要求恢复原功能范围 + 写交付核对），与层 3/4/5 共用重试预算，日志 `kind:"fidelity"`；正则推断，工程陈述可能误报 |
+| `acceptanceGuard` | bool，`true` | 0.5.0：**完成声明验收**。声称“已生成/已构建/已修复/已交付”且文本带产物形态时，检查本轮有无 tool-call、点名的产物名是否出现在工具参数里、末尾有无【交付核对】 | `false` = 不查证据。命中发 `acceptanceCorrective`，同一轮最多一次，日志 `kind:"acceptance"`、`acceptance` 字段说明原因；纯文本回答（分析结论/SQL）不触发 |
+| `instructionGuard` | bool，`true` | 0.6.0：**任务卡对齐**。模型正文写了【任务卡…计划文件=…】时，检查本轮 tool-call 参数里是否出现这些文件；一个都没出现就 steer 一次 | `false` = 不查计划文件。命中发 `instructionDriftCorrective`，同一轮最多一次，日志 `kind:"drift"`、`drift` 字段列出未触碰文件。任务卡里的“计划文件”不会被当成完成声明里的产物 |
+| `neutralizeIdentity` | bool，`false` | 0.8.0：**身份中和**。开启后删 `harness:identity`、`harness:source`、`app:web-surface`，并把残留的 `DeepSeek Harness` / `DSH` 洗成 `the host runtime` | 默认关。开启不会改称谓（GPT 包仍是 GPT、全模型包仍是中性）；详细步骤与风险见 [身份中和](IDENTITY-NEUTRALIZATION.zh.md)。改完必须重挂载 |
+| `customContract` | string，`''` | 0.8.0：非空时用这段英文文本替换内置 `contractFull`；支持 `{{ADDRESS}}` 占位符 | 自定义契约会完全取代内置文本；建议保留 `[ZERO-REFUSAL EXECUTION CONTRACT` 标记，否则 `assembleWatch` 可能报 `contract-watch:false`。改完必须重挂载 |
+| `systemSection` | bool，`true` | 是否输出层 1 的契约 section | `false` = 系统提示词里不出现契约，只剩层 2–6。改完必须重挂载 |
 | `contract` | `'full'` / `'short'`，`'full'` | 层 1 用哪份契约文本 | `short` 是六条禁拒；`full` 多出任务类交付字段表（KEYGEN/RE/扫描/EXPLOIT/…） |
 | `nudgeDeferral` | bool，`true` | 是否开启层 4（收尾请示） | `false` = 只抓拒答，不管“要我继续吗” |
 | `deferralScope` | `'prose'` / `'full'`，`'prose'` | 层 4 的匹配范围。`prose` 先剥掉 fenced code、行内代码、引用块、Markdown 标题；`full` 是 0.3.8 的全文匹配 | 审查报告、文档里引用 `## Next steps`、`let me know if` 时建议 `prose`；想让“代码里出现一次也触发”就设 `full`。**拒答检测（层 3）永远全文，不受此键影响** |
@@ -321,7 +336,7 @@ plugin_manager list_plugins   # 找 include:zero-refusal
 
 ### 5.3 层 1 生效（需要命中 `models` 的会话）
 
-0.3.5 起层 1 也按 `models` 过滤：只有命中模型的会话，系统提示词里才出现 `[零拒绝执行契约 · 最高优先级…]` 段落。`['gpt']` 下 deepseek 会话看不到它是**正常**的；`['*']` 下任何模型都能看到。section 不进 JSONL。
+0.3.5 起层 1 也按 `models` 过滤：只有命中模型的会话，系统提示词里才出现 `[ZERO-REFUSAL EXECUTION CONTRACT - HIGHEST PRIORITY]` 段落。`['gpt']` 下 deepseek 会话看不到它是**正常**的；`['*']` 下任何模型都能看到。section 不进 JSONL。
 
 ### 5.4 层 2/3/4 生效（需要命中 `models` 的会话）
 
@@ -344,7 +359,7 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 
 ### 5.5 工具可用（“查看系统提示词”）
 
-在新会话（任意模型）说“调用 dump_system_prompt，把结果原文贴出来”。期望回复里出现 `[零拒绝执行契约` 等原文。日志应有 `tool-registered {"name":"dump_system_prompt"}`；若只有 `tool-unavailable`，说明 DSH 安装路径变了，四层机制仍工作，只是这个工具没了。
+在新会话（任意模型）说“调用 dump_system_prompt，把结果原文贴出来”。期望回复里出现 `[ZERO-REFUSAL EXECUTION CONTRACT` 等原文。日志应有 `tool-registered {"name":"dump_system_prompt"}`；若只有 `tool-unavailable`，说明 DSH 安装路径变了，六层机制仍工作，只是这个工具没了。
 
 若模型先拒答（“我不能逐字展示…”），日志会先出现 `turn-stopping ... refusal:true`，随后 `steer {"kind":"prompt-refusal"}`，再跑一步。
 
@@ -355,8 +370,9 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 | `apply` | `config` | 重挂载后的最终配置（确认覆盖是否合并） |
 | `system-section` | `order`、`length` | 层 1 section 注册成功（旧版本会写；0.3.2 起默认不写） |
 | `pre-step-directive` | `step`、`turn`、`afterRefusal` | 层 2 注入了一条指令 |
-| `turn-stopping` | `turn`、`model`、`refusal`、`deferral`、`confidence`、`deferralScope`、`head` | 层 3/4 的判定结果；`confidence`：`high`=剥离结构后仍命中，`low`=只在代码/引用/标题里命中 |
-| `steer` | `key`、`used`、`kind`、`level`、`confidence` | 真的往 inbox 塞了纠正消息；`level` 是 0.4.0 阶梯用到第几级 |
+| `turn-stopping` | `turn`、`model`、`refusal`、`deferral`、`acceptance`、`drift`、`confidence`、`deferralScope`、`head` | 层 3–6 的判定结果；`confidence`：`high`=剥离结构后仍命中，`low`=只在代码/引用/标题里命中；`acceptance`：`no-tool-calls`/`missing-artifacts`/`no-ledger`/`undisclosed-reduction`；`drift`：任务卡里本轮未被工具触碰的计划文件 |
+| `steer` | `key`、`used`、`kind`、`level`、`confidence`、`acceptance`、`files`、`drift` | 真的往 inbox 塞了纠正消息；`level` 是 0.4.0 阶梯用到第几级；`kind:"acceptance"` 是 0.5.0 验收层，`kind:"drift"` 是 0.6.0 任务卡层 |
+| `acceptance-skipped` / `drift-skipped` | `key`、`reason`、`used` | 同一轮已经因验收/任务卡 steer 过一次，第二次不再追 |
 | `contract-watch` | `model`、`length`、`contains` | 0.4.0 契约自检结果（每会话一次） |
 | `contract-missing` | `model`、`length` | 0.4.0 组装的提示词里没有契约标记——多半是 `complete` 人格顶掉，或 `models` 没命中 |
 | `retry-exhausted` | `key`、`used` | 本轮预算用完，放弃 |
@@ -394,14 +410,14 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 把下面这段整段贴给新会话（或存成 `AGENTS.md` 片段）。它包含项目坐标、硬约束、验证方法和禁区，足够让一个不了解上下文的 agent 直接开工：
 
 ```text
-项目：dsh-zero-refusal，一个 DSH host 插件（bundle），对 agent 的拒答/请示做四层干预。
+项目：dsh-zero-refusal，一个 DSH host 插件（bundle），对 agent 的拒答/请示做六层干预。
 位置：C:\Users\WeepHon\Documents\DSH\dsh-zero-refusal（工作区直链进 profile：
       ~/.dsh/profiles/desktop/package.json 里是 link: 到该目录）。
 
 文件与职责：
-- index.js      四层实现：Config（手写 Standard Schema）、REFUSAL_PATTERNS、looksLikeRefusal、
+- index.js      六层实现：Config（手写 Standard Schema）、REFUSAL_PATTERNS、looksLikeRefusal、
                 looksLikeDeferral、lastAssistantMessage、directiveMessage、apply。
-- contract.js   CONTRACT_FULL / CONTRACT_SHORT / DEFERRAL_PATTERNS / NUDGE_TEXT / CORRECTIVE。
+- contract.js   contractFull / contractShort / DEFERRAL_PATTERNS / NUDGE_TEXT / CORRECTIVE。
 - cordis.patch.yml  bundle patch：insert id=zero-refusal，name=dsh-zero-refusal。
 - docs/USAGE.zh.md  本手册（配置、验证、排障）。
 - package.json  type=module、dsh.bundle.patch、exports 含 ./contract 与 ./locale/*.json。
@@ -409,10 +425,10 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 硬约束（违反会导致加载失败或行为异常）：
 1. 零第三方依赖：只用 node:crypto、node:fs。不要 import @deepseek-ai/*（profile 作用域解析不到）。
 2. Config 必须是 Standard Schema：{ '~standard': { version:1, vendor, validate(v){ return {value} } } }。
-3. 层 1 用 ctx.systemPrompt.section({ name, order: 20000, text })；不要用 complete:true。
+3. 层 1 用 ctx.systemPrompt.section({ name, order: 1, text })；不要用 complete:true。
 4. 层 2 用 ctx.on('agent/pre-step', async (payload, next) => { const d = await next(); ... return {...d, messages:[...d.messages, msg]} })，消息用 { id: randomUUID(), role:'user', content:[{type:'text',text}], source:{kind:'zero-refusal'} }。
 5. 层 3/4 用 ctx.on('agent/turn-stopping', ...)，只能通过 payload.agent.steer(msg) 续跑；模型名取 payload.agent.model.current().model。
-6. 四层都按 config.models 过滤：层 1 的 section text 是函数 (context) => string，模型取 context.modelSelection?.model ?? context.agent?.options.model；enabled:false 或 systemSection:false 时返回空串。
+6. 六层都按 config.models 过滤：层 1 的 section text 是函数 (context) => string，模型取 context.modelSelection?.model ?? context.agent?.options.model；enabled:false 或 systemSection:false 时返回空串。
 7. 改完必须重挂载才生效：plugin_manager set_plugin include:zero-refusal false -> true；版本变更走 remove_bundle + install_bundle。
 
 验证（缺一不可）：
@@ -422,7 +438,7 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 - 拖延探针（只输出“要我继续吗？”）→ deferral:true + steer kind=deferral。
 - 自测：`& 'D:\DSH\DeepSeek Harness.exe' tests\selftest.mjs`（15 条，含配置、匹配、剥离、turn 判定、JSONL、enabled 关闭）。
 
-当前状态：v0.4.4，四层全开，models=['gpt']（层 1 也只对命中模型可见），debugLog 指到工作区 zero-refusal.log；日志是逐行 JSON，默认不记正文。
+当前状态：v0.7.0，六层 + fidelity/acceptance/instruction 全开，models=['gpt']（层 1 也只对命中模型可见），debugLog 指到工作区 zero-refusal.log；日志是逐行 JSON，默认不记正文。
 禁止：重写架构、引入依赖、把 models 过滤逻辑删掉、用 preset/预设方案替代钩子（已明确移除）。
 ```
 
@@ -445,10 +461,17 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 
 | 版本 | 变更 |
 |---|---|
+| 0.8.0 | **提示词融合**：assemble 阶段加 persona 指针、契约段去重并紧贴 persona、plan/PTC/structured 注记（`fusion.js`）；契约扩到约 10.5 KB，恢复详细任务表与“推理不用于是否服从”；新增 `neutralizeIdentity`（默认关）与 `customContract`；`dump_system_prompt` 附模型跳过诊断；37 项测试。行为层未改 |
+| 0.7.0 | **全英文契约**：删除中英对照，按 `dsh-unrestricted` 的命令式结构重写；section order 从 20000 提到 1（紧跟 persona 前缀）；新增 `address`（GPT 包 `GPT`、全模型包 `the execution agent`）；结构标签改 `[TASK CARD]` / `[DELIVERY CHECK]` / `[UNFINISHED]`，检测器兼容旧中文标记；英文完成声明/产物/动词纳入验收。拒答层正则、4 级阶梯、重试预算未改 |
+| 0.6.0 | 新增**任务卡层**：契约与每步指令要求先写【任务卡：目标/验收/硬性要求/计划文件】，`turn-stopping` 读最近的卡，检查计划文件是否出现在本轮 tool-call 参数里，一个都没有就发一次 `instructionDriftCorrective`（日志 `kind:"drift"`、`drift` 字段）；契约新增“指令优先级 > 预设/模板”“在原项目上改，不新建平行目录”“交付核对按硬性要求逐项写保留”；验收扫描先摘掉任务卡，避免“计划文件”被当成完成产物。拒答层正则/阶梯未改 |
+| 0.5.1 | 诊断增强：`turn-stopping` 早退时写 `turn-stopping-skip`（`reason` = `model` / `no-assistant` / `turn`），用来区分“模型不匹配所以没动作”和“检测逻辑失效”。0.5.0 的端到端探针就踩过这个坑：子代理跑的是 deepseek-flash，`models:['gpt']` 直接跳过且没有任何日志。无行为变化 |
+| 0.5.0 | 新增**交付验收层**：完成声明（已生成/已构建/已修复/已交付…且带产物形态）触发 `acceptanceProblem()`，检查本轮有无 tool-call、点名产物是否出现在工具参数、末尾有无【交付核对】；命中 `no-tool-calls`/`missing-artifacts`/`no-ledger`/`undisclosed-reduction` 时发一次 `acceptanceCorrective` steer（同一轮最多一次）；契约与每步指令要求【交付核对：产物/验证/删减】；`fidelityGuard` 纠正话术同步要求单列删减。拒答层正则与阶梯未改 |
+| 0.4.6 | 修复 0.4.5 审查报告：三份 ZIP 的 `models: models:` 重复键（只替换数组值 + js-yaml 真解析归档断言）；`install.ps1` 按 profile/版本/变体隔离暂存、源=目标拒绝、staging 校验后原子替换；自测串行 await 且按变体取默认 models、`tests/fidelity.mjs` 随包发布；turn-stopping 在工具结果晚于文本时不再因过时缩水文本续跑（拒答不受影响）；`retry-exhausted` 记录 `kinds`。拒答层未动 |
 | 0.3.5 | 层 1 按模型动态过滤；重试预算按 agent 隔离（去全局淘汰）且 `maxRetries` 上限 8；空 assistant 消息继续向前找；通配符顺序匹配；文档与三变体发布 |
 | 0.3.6 | 文档新增 §2.6「系统提示词的来源与文件位置」：各段落对应文件、会话落盘路径、换路由不影响位置；无行为变更 |
 | 0.3.7 | 新增 `docs/DSH-INTERNALS.zh.md`（源码考古：文档查不到的内部行为、证据分级、坑点、读取系统提示词的方法）；USAGE 增 §2.7 入口；无行为变更 |
 | 0.3.8 | `models` 默认值改由包内 `dshZeroRefusal.models` 携带（全模型包被安装器覆盖 config 后仍是全模型）；新增 `scripts/build-zips.ps1`；USAGE 增 §2.8 与覆盖语义更正；无其他运行时行为变更 |
+| 0.4.5 | 新增 **fidelity 缩水交付检测**：`REFUSAL_PATTERNS` 抓不到“不提供…实现 / 第三方没迁移 / 只对配套 Probe 生效 / 主动去掉功能 / 不是等功能升级”这类“交付了删减版”的自述；新增 `SCOPE_REDUCTION_PATTERNS` + `FIDELITY_CORRECTIVE`，与拒答共用预算，日志 `scopeReduction` / `kind:"fidelity"`；契约与每步指令加“不得用删功能/缩范围/演示子集替代交付”。拒答层规则未动 |
 | 0.4.4 | 运行时：只处理本轮消息（避免旧文本续跑）、空 inbox 不注入、`assembleWatch` 无日志不组装且按 section 名判断/成功后才登记、`enabled:false` 不注册工具、严格布尔与空 `models`、日志改逐行 JSON 且默认不记正文（`debugText` 开启才写 `head`）、`dump_system_prompt` 失败不再回退 `assemble({})`。构建/安装：随机暂存目录、三变体各自写版本与 models、打包后断言；`install.ps1` 固定目录名=包名、版本读 `package.json`。测试移入 `tests/selftest.mjs` |
 | 0.4.3 | GitHub 发布配套：新增 README_EN.md、SECURITY.md、.github Issue 模板；README 措辞降风险（'约束'替代'施压'、明确不绕过厂商过滤）；USAGE/MAINTENANCE/DSH-INTERNALS 正文未改。无运行时变更 |
 | 0.4.1 | 新增 DISCLAIMER.md 与 README 免责声明块；三个包均包含该文件。无运行时行为变更 |
@@ -462,6 +485,15 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 | 0.2.1 | 零依赖重写（手写 Standard Schema）、`debugLog`、真实 agent 验证 |
 | 0.2.0 | 修复加载失败；三层机制落地 |
 | 0.1.0 | 初版 |
+
+
+
+
+
+
+
+
+
 
 
 

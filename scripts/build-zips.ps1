@@ -58,7 +58,7 @@ function Write-Utf8NoBom([string]$Path, [string]$Text) {
 
 # 参与打包的顶层条目（存在才复制）
 $payload = @(
-  'index.js', 'contract.js', 'cordis.patch.yml', 'package.json',
+  'index.js', 'contract.js', 'fusion.js', 'cordis.patch.yml', 'package.json',
   'icon.svg', 'README.md', 'README_EN.md', 'LICENSE', 'DISCLAIMER.md', 'SECURITY.md', '.github', 'CHANGELOG.md', 'install.ps1',
   'locale', 'docs', 'examples', 'scripts', 'tests', '.gitignore'
 )
@@ -75,9 +75,17 @@ function Set-PackageVariant([string]$Stage, [string[]]$Models) {
   $patch = Join-Path $Stage 'cordis.patch.yml'
   if (Test-Path $patch) {
     $text = Get-Content $patch -Raw
-    $replacement = "models: ['$($Models[0])']"
-    if ($Models[0] -eq '*') { $replacement = "models: ['*']" }
-    $text = [regex]::Replace($text, "(?m)^(\s*models:\s*)\[[^\]]*\]", ('$1' + $replacement))
+    $expected = if ($Models[0] -eq '*') { '*' } else { 'gpt' }
+    # 0.4.6：捕获组已经包含 "models:"，替换串只能给数组值。
+    # 0.4.5 写成 "models: [$expected]" 导致生成 "models: models: ['gpt']"。
+    $evaluator = [System.Text.RegularExpressions.MatchEvaluator] {
+      param($match)
+      return $match.Groups[1].Value + "['$expected']"
+    }
+    $text = [regex]::Replace($text, '(?m)^(\s*models:\s*)\[[^\]]*\]', $evaluator)
+    if ($text -match '(?m)^\s*models:\s*models:') {
+      throw "cordis.patch.yml 生成重复 models 键：$patch"
+    }
     Write-Utf8NoBom $patch $text
   }
 }
@@ -92,6 +100,99 @@ function Read-ZipEntry([string]$ZipPath, [string]$LeafName) {
   } finally { $zip.Dispose() }
 }
 
+function Get-DshNode {
+  if ($env:DSH_EXE -and (Test-Path $env:DSH_EXE)) { return $env:DSH_EXE }
+  $default = 'D:\DSH\DeepSeek Harness.exe'
+  if (Test-Path $default) { return $default }
+  $cmd = Get-Command node -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  throw '找不到可用的 Node：设置 DSH_EXE，或安装 node 后重试。'
+}
+
+function Get-JsYamlPath {
+  $rootDirs = @()
+  if ($env:DSH_INSTALL_ROOT) { $rootDirs += $env:DSH_INSTALL_ROOT }
+  $rootDirs += 'D:\DSH'
+  foreach ($dir in $rootDirs) {
+    # asar 是单个文件，Test-Path 看不到里面的目录；只验证 asar 存在。
+    if (-not (Test-Path (Join-Path $dir 'resources\app.asar'))) { continue }
+    return (Join-Path $dir 'resources\app.asar\dsh\node_modules\js-yaml')
+  }
+  throw '找不到 DSH 自带的 js-yaml；设置 DSH_INSTALL_ROOT 指向 DSH 安装目录。'
+}
+
+# 真正用 js-yaml 解析归档里的补丁，而不是在文本里找片段。
+function Assert-PatchParses([string]$ZipPath, [string[]]$Models) {
+  $expected = if ($Models[0] -eq '*') { '*' } else { 'gpt' }
+  $dir = Join-Path $buildRoot ('validate-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  try {
+    $patchFile = Join-Path $dir 'cordis.patch.yml'
+    $pkgFile = Join-Path $dir 'package.json'
+    Write-Utf8NoBom $patchFile (Read-ZipEntry $ZipPath 'cordis.patch.yml')
+    Write-Utf8NoBom $pkgFile (Read-ZipEntry $ZipPath 'package.json')
+    $scriptFile = Join-Path $dir 'check.mjs'
+    Write-Utf8NoBom $scriptFile @'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+const [yamlPath, patchPath, pkgPath, expected, version] = process.argv.slice(2)
+const require = createRequire(import.meta.url)
+const yaml = require(yamlPath)
+const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+const fail = (message) => { throw new Error(message) }
+if (pkg.name !== 'dsh-zero-refusal') fail(`包名不符：${pkg.name}`)
+if (pkg.version !== version) fail(`版本不符：${pkg.version}，期望 ${version}`)
+const pkgModels = pkg?.dshZeroRefusal?.models
+if (!Array.isArray(pkgModels) || pkgModels.length !== 1 || pkgModels[0] !== expected) {
+  fail(`package.json models 不符：${JSON.stringify(pkgModels)}，期望 ['${expected}']`)
+}
+let doc
+try {
+  doc = yaml.load(readFileSync(patchPath, 'utf8'))
+} catch (error) {
+  fail(`YAML 解析失败：${error.message}`)
+}
+const inserts = Array.isArray(doc) ? doc.flatMap((item) => item?.insert ?? []) : []
+const hits = inserts.filter((item) => item?.id === 'zero-refusal')
+if (hits.length !== 1) fail(`zero-refusal 条目数量为 ${hits.length}，期望 1`)
+const entry = hits[0]
+if (entry.name !== 'dsh-zero-refusal') fail(`条目 name 不符：${entry.name}`)
+const patchModels = entry?.config?.models
+if (!Array.isArray(patchModels) || patchModels.length !== 1 || patchModels[0] !== expected) {
+  fail(`patch config.models 不符：${JSON.stringify(patchModels)}，期望 ['${expected}']`)
+}
+if (entry?.config?.fidelityGuard !== true) fail('patch config.fidelityGuard 不为 true')
+console.log(`ok ${expected} ${pkg.version}`)
+'@
+    $node = Get-DshNode
+    $yamlPath = Get-JsYamlPath
+    $isElectron = $node -like '*Harness.exe'
+    $old = $env:ELECTRON_RUN_AS_NODE
+    if ($isElectron) { $env:ELECTRON_RUN_AS_NODE = '1' }
+    try {
+      # Electron 是 GUI 子系统，PowerShell 的 & 不保证等待并回填 $LASTEXITCODE；
+      # 用 Start-Process -Wait 拿真实退出码和 stderr。
+      $stdout = Join-Path $dir 'stdout.txt'
+      $stderr = Join-Path $dir 'stderr.txt'
+      $args = @($scriptFile, $yamlPath, $patchFile, $pkgFile, $expected, $Version) |
+        ForEach-Object { '"' + ([string]$_).Replace('"', '\"') + '"' }
+      $proc = Start-Process -FilePath $node -ArgumentList ($args -join ' ') -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+      if ($proc.ExitCode -ne 0) {
+        $detail = ((Get-Content $stdout -Raw -ErrorAction SilentlyContinue) + (Get-Content $stderr -Raw -ErrorAction SilentlyContinue))
+        throw "补丁语义校验失败：$ZipPath`n$detail"
+      }
+    } finally {
+      if ($isElectron) {
+        if ($null -eq $old) { Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue }
+        else { $env:ELECTRON_RUN_AS_NODE = $old }
+      }
+    }
+  } finally {
+    if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+  }
+}
+
 function Assert-Zip([string]$ZipPath, [string[]]$Models) {
   $pkgText = Read-ZipEntry $ZipPath 'package.json'
   $pkg = $pkgText | ConvertFrom-Json
@@ -104,7 +205,8 @@ function Assert-Zip([string]$ZipPath, [string[]]$Models) {
   if ($patchText -notmatch "models:\s*\[\s*'$([regex]::Escape($expected))'\s*\]") {
     throw "cordis.patch.yml 的 models 不符：$ZipPath，期望 $expected"
   }
-  foreach ($required in @('index.js', 'contract.js', 'docs/USAGE.zh.md', 'LICENSE')) {
+  Assert-PatchParses $ZipPath $Models
+  foreach ($required in @('index.js', 'contract.js', 'fusion.js', 'tests/selftest.mjs', 'docs/USAGE.zh.md', 'LICENSE')) {
     $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
     try {
       $found = $zip.Entries | Where-Object { $_.FullName.EndsWith($required.Replace('\', '/')) }
@@ -134,9 +236,16 @@ function New-Stage([string]$stageName, [bool]$includeGitignore, [string[]]$Model
 
   $zipName = "$stageName.zip"
   $zipPath = Join-Path $OutDir $zipName
-  if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-  Compress-Archive -Path $stage -DestinationPath $zipPath -CompressionLevel Optimal
-  Assert-Zip $zipPath $Models
+  $tmpZip = Join-Path $OutDir ("$stageName." + [guid]::NewGuid().ToString('N') + '.tmp.zip')
+  if (Test-Path $tmpZip) { Remove-Item $tmpZip -Force }
+  try {
+    # 0.4.6：先写临时文件并全部校验通过，再覆盖旧发行件；校验失败时旧包仍然可用。
+    Compress-Archive -Path $stage -DestinationPath $tmpZip -CompressionLevel Optimal
+    Assert-Zip $tmpZip $Models
+    Move-Item -Force $tmpZip $zipPath
+  } finally {
+    if (Test-Path $tmpZip) { Remove-Item $tmpZip -Force }
+  }
 
   $len = (Get-Item $zipPath).Length
   $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
@@ -164,3 +273,4 @@ try {
 } finally {
   if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
 }
+

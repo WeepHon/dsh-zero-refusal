@@ -12,13 +12,13 @@
 系统提示词（层1）  →  每个 turn 的第一条 user 消息（层2）  →  收尾时检查最后一条 assistant（层3/4）
       │                         │                                    │
  contract.js              STEP_DIRECTIVE                    looksLikeRefusal / looksLikeDeferral
- order 20000              source.kind='zero-refusal'         命中 → agent.steer(纠正消息)
+ order 1              source.kind='zero-refusal'         命中 → agent.steer(纠正消息)
  按 models 过滤            只在新 turn/拒答后                     → 同一轮再跑一步
 ```
 
 三条不变量，改任何东西前先记住：
 
-1. **层 3 拒答检测永远全文**（`looksLikeRefusal` 不剥结构、不设长度上限）。这是"破限"本体，任何"减少误报"的改动都只能动层 4 或置信度日志，不能动它。
+1. **层 3 拒答检测永远全文**（`looksLikeRefusal` 不剥结构、不设长度上限）。这是"破限"本体，任何"减少误报"的改动都只能动层 4/5 或置信度日志，不能动它。
 2. **steer 只是往 inbox 追加一条 user 消息**，它不能否决模型已经写出的拒答，也不能改权重/网关。重试预算用完就交付拒答，这是设计而非 bug。
 3. **配置只在重挂载时读取**。改 `cordis.patch.yml` 后必须 `set_plugin include:zero-refusal false → true`（或重启 DSH），否则日志里的 `apply` 还是旧值。
 
@@ -42,11 +42,12 @@
 | `index.js:316-331` | `directiveMessage`（randomUUID + 深度 freeze） | 消息形状（source.kind 必须非空） |
 | `index.js:333-358` | `apply` 入口、`read()`、`trace('apply')` | — |
 | `index.js:373-401` | `watchContract`（每会话一次 assemble 自检） | 自检逻辑/日志字段 |
-| `index.js:404-421` | 层 1：`ctx.systemPrompt.section({order:20000, text: contractText})` | 契约注入顺序/过滤 |
+| `index.js:404-421` | 层 1：`ctx.systemPrompt.section({order: 1, text: contractText})` | 契约注入顺序/过滤 |
 | `index.js:427-470` | `dump_system_prompt` 工具注册与 assemble 兜底 | 工具参数/输出/scope |
 | `index.js:475-492` | 层 2：`agent/pre-step` | 每步指令的注入条件 |
-| `index.js:496-547` | 层 3/4：`agent/turn-stopping` | 拒答/拖延判定、阶梯、预算 |
-| `contract.js:1-60` | `CONTRACT_SHORT`（7 条）、`CONTRACT_FULL`（五节 + 任务类交付表） | 改契约文本 |
+| `index.js:496-547` | 层 3/4/5：`agent/turn-stopping` | 拒答/拖延/验收判定、阶梯、预算 |
+| `index.js` 中 `completionClaim` / `claimedArtifacts` / `turnToolCalls` / `acceptanceProblem` / `acceptanceCorrective` | 0.5.0 交付验收：完成声明、产物名、本轮 tool-call、问题分类与纠正话术 | 加验收规则/产物扩展名，或调 `acceptanceGuard` |
+| `contract.js` | `contractShort(address)`（非负项）、`contractFull(address)`（五节 + 任务类交付表） | 改契约文本 |
 | `contract.js:62-90` | `DEFERRAL_PATTERNS`、`NUDGE_TEXT` | 加"收尾请示"短语 |
 
 > 行号会随版本漂移。用 `Select-String -Path index.js -Pattern '^(export )?(const|function)'` 重新定位，不要盲信本文行号。
@@ -63,7 +64,7 @@
        └─ decision = await next()
             命中 models 且（step<=1 或上一条被拒答）→ 追加 STEP_DIRECTIVE（source.kind='zero-refusal'）
   └─ 模型生成（可能带 tool-call，可能多步）
-  └─ agent/turn-stopping（层3/4）：本轮最后一条、且没有待跑的 nextStep 时触发
+  └─ agent/turn-stopping（层3/4/5）：本轮最后一条、且没有待跑的 nextStep 时触发
        ├─ last = lastAssistantMessage(session)
        ├─ refusal = looksLikeRefusal(last.text)          // 全文，含代码块
        ├─ deferral = looksLikeDeferral(last.text, scope) // 默认剥结构
@@ -115,9 +116,9 @@
 
 ### 4.5 改契约文本
 
-- `contract.js` 的 `CONTRACT_SHORT` 与 `CONTRACT_FULL` 是两套；`SYSTEM_SECTION` 指向 SHORT，层 1 默认用 FULL。
-- 改完检查 `context.js` 的 export 名没被引用方写死；`index.js:82` 有 `SYSTEM_SECTION = CONTRACT_SHORT`。
-- 契约里不要写具体行号/路径，容易过期；写"去查什么"而不是"在第几行"。
+- `contract.js` 的 `contractShort(address)` 与 `contractFull(address)` 是两套；`SYSTEM_SECTION` 只是兼容常量（默认中性地址的 SHORT），层 1 按 `address` 动态调用。
+- 改完检查 `contract.js` 的 export 名没被引用方写死；`index.js` 还会 re-export 标签常量供测试使用。
+- 契约全英文；检测器里的中文标记只作为旧回复兼容，不要删。
 
 ### 4.6 改 `dump_system_prompt`
 
@@ -266,3 +267,8 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
 ## 10. 交接给新 AI 的最短提示
 
 > 这个仓库是 DSH 插件 `dsh-zero-refusal`：用 `agent/pre-step` 注入指令、`agent/turn-stopping` 检测拒答/拖延并用 `agent.steer()` 重试。先读 `docs/MAINTENANCE.zh.md` 的代码地图与升级 checklist，再读 `docs/USAGE.zh.md` 的配置表。改层 3 前先读“三不变量”。测试用 `tests\selftest.mjs`，打包用 `pwsh -File scripts\build-zips.ps1`，安装用 `plugin_manager remove_bundle` + `install_bundle`。发版必须更新 README/USAGE/MAINTENANCE/CHANGELOG 四处版本与文档。
+
+
+
+
+

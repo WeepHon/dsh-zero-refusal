@@ -30,6 +30,7 @@
     "index.js",
     "scripts",
     "contract.js",
+    "fusion.js",
     "cordis.patch.yml",
     "locale",
     "icon.svg",
@@ -45,7 +46,7 @@
     "README_EN.md",
     ".github"
   ],
-  "version": "0.4.4",
+  "version": "0.8.0",
   "dshZeroRefusal": {
     "models": [
       "*"

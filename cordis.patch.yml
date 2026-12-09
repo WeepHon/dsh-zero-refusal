@@ -1,18 +1,26 @@
 # dsh-zero-refusal 插件补丁
 #
-# 装入 profile 后：zero-refusal 插件在所有 agent 上生效，
-# 默认只对模型名含 "gpt" 的会话执法（models 过滤）。
+# 装入 profile 后：zero-refusal 插件对 models 命中的 agent 生效。
+# 构建变体决定 models：GPT 包为 ['gpt']，全模型包为 ['*']。
 
 - insert:
     - id: zero-refusal
       name: 'dsh-zero-refusal'
       config:
         enabled: true
-        models: models: ['*']
+        models: ['*']
         maxRetries: 4
         escalation: true
         assembleWatch: true
+        fidelityGuard: true
+        acceptanceGuard: true
+        instructionGuard: true
+        # 身份中和默认关；开启后删宿主身份段、洗品牌词，但仍保留本包的称谓。
+        # 说明见 docs/IDENTITY-NEUTRALIZATION.zh.md。
+        neutralizeIdentity: false
+        customContract: ''
         systemSection: true
         contract: full
         nudgeDeferral: true
         debugLog: ''
+

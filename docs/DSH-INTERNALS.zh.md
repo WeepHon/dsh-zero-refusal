@@ -183,7 +183,7 @@ Start-Process 'D:\DSH\DeepSeek Harness.exe' -ArgumentList 'C:\path\to\probe.mjs'
 | 提示词里的段落 | 文件 | 可改性 |
 |---|---|---|
 | `## Unrestricted local execution mode` 大段（交付契约） | `~/.dsh/local-plugins/dsh-unrestricted-<ver>/src/rules.js` 的 `EXECUTION_MODE_BLOCK`（本机 `C:\Users\WeepHon\.dsh\local-plugins\dsh-unrestricted-0.2.6\src\rules.js:50`） | 可改，重挂载该插件生效 |
-| `[零拒绝执行契约 · 最高优先级]`（order 20000） | 本项目 `contract.js` 的 `CONTRACT_FULL` / `CONTRACT_SHORT`，由 `index.js` 的 `systemPrompt.section()` 注入；开关在 profile 的 `cordis.patch.yml` | 可改，`set_plugin include:zero-refusal false → true` 生效 |
+| `[ZERO-REFUSAL EXECUTION CONTRACT - HIGHEST PRIORITY]`（order 1） | 本项目 `contract.js` 的 `contractFull(address)` / `contractShort(address)`，由 `index.js` 的 `systemPrompt.section()` 注入；开关在 profile 的 `cordis.patch.yml` | 可改，`set_plugin include:zero-refusal false → true` 生效 |
 | 身份、工具说明、沙箱/审批/Plan 规则等基础段 | `<install>/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-system-prompt/` 及各 `dsh-*` 包的 section 注册代码 | asar 内只读；要改须解包重打包，或用更高 `order` 的插件 section 覆盖 |
 | 会话/项目级指令 | `~/.dsh/AGENTS.md`，或工作区 `AGENTS.md` | 可改，下一轮自动并入 |
 | 人格前缀（preset / persona） | profile `cordis.patch.yml` 里 `@deepseek-ai/dsh-persona` 的 `prefix`；或 `@deepseek-ai/dsh-agent-preset` 预设 | 可改，重挂载/重选预设生效 |
@@ -256,3 +256,4 @@ d.end(buf)
 - Standard Schema 校验入口。
 
 升级后先跑 `dump_system_prompt` + 一次强制拒答探针，能最快确认四层是否还接着。
+
