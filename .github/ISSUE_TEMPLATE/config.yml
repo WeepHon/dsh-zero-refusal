@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security report
+    url: https://github.com/WeepHon/dsh-zero-refusal/security/advisories/new
+    about: 漏洞与密钥泄露请走私密报告，不要开公开 Issue。
+  - name: 使用说明（中文）
+    url: https://github.com/WeepHon/dsh-zero-refusal/blob/main/docs/USAGE.zh.md
+    about: 安装、配置、验证、排障先看这里。
