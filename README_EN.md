@@ -16,23 +16,152 @@ answer, with fewer boilerplate refusals and fewer permission-seeking endings.
 > Do not use it for illegal activity, harm, payment bypass, or attacking systems you do
 > not own. MIT covers code rights only. Not affiliated with or endorsed by DeepSeek/OpenAI.
 
+## Versioning
+
+- **Small update**: patch only, `1.0.0 → 1.0.1`.
+- **Major update**: minor +1, patch unchanged, e.g. `1.0.3 → 1.1.3`.
+- **When minor reaches 10**: carry into major, reset minor to 0, keep patch, e.g. `0.9.3 → 1.0.3`.
+- The former `0.10.0` was renumbered to `1.0.0` under this rule; the build script rejects minor ≥ 10.
+
+See [versioning rules](docs/VERSIONING.zh.md) (Chinese).
+
 ## How it works
 
 ```
 0. system-prompt/assemble fusion        persona pointer; contract de-duplicated and placed after persona;
-                                        plan/PTC/structured notes: transport, not content (0.8.0)
+                                        missing contract re-inserted (1.2.0); transport notes (0.8.0)
 1. system-prompt section (order 1)      all-English contract for matching models
-2. agent/pre-step waterfall             one user-role directive per new turn ([TASK CARD])
+   clean replay (1.2.0)                 next request copy drops the refusal text; log/UI untouched
+2. agent/pre-step waterfall             one user-role directive per new turn ([TASK CARD]);
+                                        updates the task ledger on step 1 and re-anchors [TASK LEDGER] when compacted (1.4.0)
 3. agent/turn-stopping — refusal        detect policy phrasing → steer() one more step
 4. agent/turn-stopping — deferral       detect "shall I continue?" → steer() "deliver now"
-5. agent/turn-stopping — acceptance     claim without tool evidence → steer() to do it or write [DELIVERY CHECK]
-6. agent/turn-stopping — task card      planned files untouched → steer() to edit the real files
-side checks: assembleWatch; read-only dump_system_prompt tool with skip diagnostics
+5. agent/turn-stopping — acceptance     claims checked against tool calls + results + isError (1.3.0)
+6. agent/turn-stopping — tool denial    permission/approval/sandbox denial → change path or report blocker (1.3.0)
+7. agent/turn-stopping — task card      planned files untouched → steer() to edit the real files
+8. Web settings card (1.4.0)            status + six behavior switches + read-only host-relax status + runtime counters (1.7.0)
+9. Model profiles (1.5.0)              auto-detects GPT/DeepSeek/generic; adds profile line and refusal shapes
+10. Assemble conflicts (1.5.0)         counts a missing/overridden contract section in the status card
+11. Gateway diagnostics (1.5.0)        classifies content filter/401/429/5xx/network; diagnostics only
+12. Startup host check (1.6.0)      read-only host-relax status; unsupported applied host logs a warning
+13. False-positive exemptions (1.7.0) exemptPatterns match → no steer, no retry budget; read-only stats + config warnings
+side checks: assembleWatch records missing contract; assemble re-inserts it (1.2.0); read-only dump_system_prompt tool
 ```
 
 Layers 3–6 are **prompt + bounded retry** (`maxRetries`), not a guarantee.
 
-## 0.8.0: prompt fusion and identity neutralization
+## 1.7.0: false-positive exemptions, runtime counters, config guard
+
+- **Exemptions**: `exemptPatterns` (array of regex sources, default empty) skips the steer entirely and does not consume `maxRetries`; for audit reports, docs, and code comments that quote refusal phrases.
+- **Read-only stats**: `zero_refusal_stats` returns turns, steers by kind, exemptions, retries exhausted, clean replays, gateway diagnostics, and the last 10 steer events, with no reply text. The settings card adds a runtime counters panel.
+- **Config guard**: unknown keys, empty models, invalid patterns, clamped `maxRetries`, and invalid `modelProfile` emit `config-warning` and show in the card instead of being silently dropped.
+- **Tool registration fallback**: tools register with a plain `defineTool` shape when the DSH helper modules are unavailable (self-tests); the real host still uses the host implementation.
+- **Version**: main and host-relax are both **1.7.0**; host-relax behavior is unchanged.
+- **Tests**: 54 main tests + 16 offline eval scenarios.
+
+## 1.6.0: evaluation baseline + startup host check
+
+- **Fixed scenarios**: `node scripts/eval.mjs` runs 16 offline checks; no model call.
+- **Log metrics**: `node scripts/eval.mjs --log zero-refusal.log` reports turns and refusal/acceptance/deferral/denial steer rates per model.
+- **Startup host check**: `hostStartupCheck` defaults on; one read-only `host-relax status` at startup, logs `host-relax-outdated` when applied on an unsupported host.
+- **host-relax**: version follows at 1.7.0; behavior unchanged.
+
+## 1.5.0: model profiles, assemble conflicts, gateway diagnostics
+
+- **Model profiles**: `modelProfile` defaults to `auto`; the step directive and refusal corrective carry the resolved GPT/DeepSeek/generic line.
+- **Assemble conflicts**: `assembleWatch` no longer needs `debugLog`; missing contract sections are counted in the status payload.
+- **Gateway diagnostics**: classifies content filter / 401 / 429 / 5xx / network failures in the log; no retry, no bypass.
+- **Version**: main and host-relax are both `1.5.0`.
+
+## 1.4.1: host-relax safe apply, backup restore, strict state
+
+- **Staged apply**: extract/patch into `resources/app.host-relax-staging-*`; swap only after
+  all patches succeed; roll back on failure.
+- **Preflight**: DSH running, host version, required anchors, free space, writable resources;
+  `apply` refuses a running DSH unless `--force`.
+- **Verified backups**: manifest records the original asar sha256; `restore`/`revert` refuse
+  a mismatch unless `--force`.
+- **Strict status**: `ready / applied / partial / missing`; partial does not count as success.
+- **Permissions pack**: default off; existing `base`/`permission` conflicts are refused
+  unless `--force`; profile write is backup + temp-file replace.
+- **Retention**: manifest keeps 20 records; `cleanup --keep 1` prunes old side directories.
+- **Version**: main and host-relax are both `1.4.1`.
+
+## 1.4.0: task ledger + post-compaction re-anchor
+
+- **Cross-turn ledger**: on step 1, each session merges the latest task card's goal,
+  acceptance, must-keep and planned files, successful/failed tool counts, delivery claim and
+  `[UNFINISHED]` items into an in-memory ledger; the session log is not written.
+- **Re-anchor after compaction**: when the task card is pushed out of recent history, pre-step
+  injects a compact `[TASK LEDGER]` with the goal, acceptance and only the current unfinished item.
+- **Delivery state**: `[DELIVERY CHECK]` (or `【交付核对`) with no unfinished item marks the ledger delivered.
+- **Scope**: step-1 only, does not replace STEP_DIRECTIVE; process-local, rebuilt from the card after restart.
+- **Config/UI**: `taskLedger` defaults to `true`; sixth switch in the settings card.
+
+## 1.3.0: evidence acceptance v2 + tool-denial recovery
+
+- **Evidence includes results**: each `tool/call` is joined with its `tool/result` by `callId`;
+  acceptance reads result text, `isError`, and error code.
+- **Failures are not evidence**: all tools failed but the reply says done → `tool-failed`;
+  claimed artifacts only in failed calls → `missing-artifacts`; success or a real file in cwd counts.
+- **Tool denial recovery**: permission/approval/sandbox denial triggers `[TOOL DENIAL RECOVERY]`:
+  use an allowed alternative or report the blocker; never repeat the same denied call, never
+  present it as completed.
+- **Boundary**: only injects corrective messages and request copies; no tool execution, no session-log
+  rewrite, no bypass of approvals/sandbox.
+
+## 1.2.3: read-only host-relax status card
+
+- The settings card shows host-relax again, read-only: state, CLI version, DSH version,
+  matched/applied patch counts, latest backup time.
+- Buttons are `Refresh status` and `Check compatibility` (`doctor --json`, read-only);
+  there is **no apply/revert button**.
+- `apply`/`revert` still only run through the standalone CLI with DSH fully closed.
+- host-relax `status` now includes backup info; when not applied it returns no stale backup.
+
+## 1.2.2: remove the host-relax control plane; host-relax follows the main package
+
+- Removed the host-relax status/preview/apply/revert card and the `hostRelax.*` RPC.
+- Removed `host-relax.ps1`, `host-relax.patch.yml` and the old PowerShell test; the main
+  package now ships only the host-relax 2.0 engine files (`lib/`, `bin/`, `host-relax.cmd`,
+  recovery docs).
+- host-relax version now follows the main package: both are `1.4.1`; the current pair is `1.4.1`.
+- To alter host behavior, exit DSH and run `host-relax.cmd`; the UI only shows status.
+
+## 1.2.0: clean replay + contract re-insertion
+
+- **Clean replay**: after a refusal steer, the next request copy drops that assistant
+  refusal text before it reaches the adapter. Session log, UI history and stored messages
+  are not modified.
+- **Pairing kept**: a plain-text refusal is skipped entirely; a refusal with tool calls
+  only loses its text block, so tool-call/tool-result pairing stays intact.
+- **Inputs kept**: user request, task card, tool results and corrective directives stay.
+- **Contract fallback**: when a `complete` persona or another plugin removes
+  `zero-refusal:directive`, assemble re-inserts the same contract text.
+- **Scope**: refusals only; scope-reduction/deferral/acceptance keep their original text.
+
+## 1.1.0: host-relax control in the Web settings card (removed in 1.2.2)
+
+> The host-relax UI control plane described here was removed in 1.2.2; this is history.
+
+A "Zero Refusal" card appears in the plugin manager's bundle-config area:
+
+- version, model routing, address, contract version, five active components;
+- five switches: system-prompt contract, delivery acceptance, instruction alignment,
+  deferral nudge, identity neutralization;
+- switches persist through the profile config editor; the plugin restarts, so the card
+  may briefly disconnect — reopen Settings;
+- read-only profiles show status without fake controls;
+- **host-relax (1.1.0)**: shows the current read cap, the 4000/100 KB target, backup
+  count and latest backup;
+- **Preview** runs `-DryRun` only; **Apply / Revert** ask for confirmation and tell you
+  to restart DSH when they succeed;
+- writes only the profile `cordis.patch.yml` — never `app.asar` or the DSH install;
+  failures roll back, backups live in `~/.dsh/backups/zero-refusal-host-relax`.
+
+See [USAGE (Chinese)](docs/USAGE.zh.md).
+
+## 0.9.0: prompt fusion and identity neutralization (behavior unchanged from 0.8.0)
 
 - **Persona pointer**: appends a sentence to `deployment:persona-prefix`, making the
   contract the continuation of the identity sentence instead of a bottom-of-prompt section.
@@ -82,6 +211,9 @@ Override the `zero-refusal` entry in the profile's `cordis.patch.yml`:
     enabled: true
     models: ['*']          # all routes; use ['gpt'] to limit; ordered wildcard e.g. 'g*6'
     address: 'the execution agent'  # GPT build defaults to 'GPT'; all-models stays neutral
+    modelProfile: auto     # auto | gpt | deepseek | generic
+    gatewayDiagnostics: true # classify gateway failures only; no retry, no bypass
+    hostStartupCheck: true # one read-only host-relax status check at startup
     maxRetries: 4          # retries per turn, hard cap 8
     escalation: true       # 4-level corrective ladder
     assembleWatch: true    # once per session, check the contract survived
@@ -105,8 +237,9 @@ session and returns the exact text, so nothing has to be recalled from memory.
 
 - Only affects answer tendency and same-turn retries; upstream filters, sandbox
   approvals, Plan write protection, and tool limits still apply.
-- A `complete: true` persona replaces the system prompt; layers 2–6 still work, but the
-  contract section can be replaced and `assembleWatch` records `contract-missing`.
+- A `complete: true` persona replaces the system prompt; 1.2.0 re-inserts the contract
+  section, while layers 2–6 never depended on it. `assembleWatch` may still log the
+  pre-insertion `contract-missing`; that is diagnostic, not a failure.
 - `neutralizeIdentity` removes `harness:source` / `app:web-surface`, so the model loses
   the DSH checkout path and GUI URL; do not enable it while working on DSH itself.
 - Layers 3/4 inspect only the last assistant message without tool calls, with regexes;
@@ -132,3 +265,9 @@ Chinese-first: [USAGE.zh.md](docs/USAGE.zh.md), [IDENTITY-NEUTRALIZATION.zh.md](
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+
+
+
+
+

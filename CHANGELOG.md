@@ -1,5 +1,166 @@
 # Changelog
 
+## 1.7.0（2026-12-09）
+
+大更新：误报豁免 + 运行统计 + 配置守卫；host-relax 仅同步版本号，行为不变。
+
+- **误报豁免**：新增 `exemptPatterns`（正则源串数组，默认空，最多 16 条、单条 200 字符）。命中回复时完全跳过本轮纠正，也不消耗 `maxRetries`；用于审查报告、文档、代码注释里引用拒答话术。坏正则会被丢弃并写 `config-warning`。
+- **只读统计**：新增工具 `zero_refusal_stats`，返回本进程的轮次、各类 steer、豁免、重试耗尽、clean replay、任务账本重锚、网关诊断和最近 10 次 steer；不含回复正文。设置卡新增「运行统计」卡。
+- **配置守卫**：`normalizeConfig` 记录未知键、空 models、坏豁免、`maxRetries` 越界、无效 `modelProfile`，写 `config-warning` 并在卡片显示，不再静默忽略。
+- **工具注册降级**：无 DSH 辅助模块时按 `defineTool` 形状注册（自测可覆盖）；真实宿主仍使用 `toolKit.defineTool`。
+- **测试**：主包 54 项 + 16 个评测场景。
+- **版本**：主包与 host-relax 均为 **1.7.0**。
+
+## 1.6.0（2026-12-09）
+
+大更新：评测基线 + 启动宿主检查；host-relax 仅同步版本号。
+
+- **固定场景评测**：新增 `scripts/eval.mjs`，16 个离线场景覆盖拒答、分档、clean replay、验收、工具拒绝、任务卡、assemble、网关；不调用真实模型。
+- **日志指标**：`scripts/eval.mjs --log zero-refusal.log` 统计每模型 turn 数与 refusal/acceptance/deferral/tool-denial steer 率，供真实 A/B 前后对比。
+- **启动宿主检查**：`hostStartupCheck` 默认开；启动时只读调用一次 `host-relax status`，已应用但宿主版本不支持时写 `host-relax-outdated`，失败不阻塞。
+- **测试**：主包 49 项 + 16 个评测场景。
+- **版本**：主包与 host-relax 均为 **1.6.0**。
+
+## 1.5.0（2026-12-09）
+
+大更新：模型分档 + 组装冲突 + 网关诊断；host-relax 仅同步版本号，行为不变。
+
+- **模型分档**：新增 `modelProfile`（`auto` 默认，可强制 `gpt` / `deepseek` / `generic`）；按路由识别，每步指令与拒答纠正带 profile 行；DeepSeek/GPT 各补一组拒答形态。
+- **组装冲突**：`assembleWatch` 去掉 `debugLog` 依赖；契约缺失或被 complete 人格挤掉时累计 `assemble.conflicts`，状态卡/日志可见。
+- **网关诊断**：新增 `gatewayDiagnostics`（默认开），只分类 `content filter / 401 / 429 / 5xx / 网络`，写 `gateway-diagnostic`；不重试、不改请求、不承诺绕过。
+- **UI**：状态卡显示 `modelProfile` 与当前解析值；不新增开关。
+- **版本**：主包与 host-relax 均为 **1.5.0**。
+- **测试**：新增模型分档、DeepSeek 拒答形态、网关分类用例；主包 49 项通过。
+
+## 1.4.1（2026-12-09）
+
+小更新：host-relax 安全 apply / 备份还原 / 严格状态 / 权限包冲突检测；主包同步版本号。
+
+- **安全 apply**：先解包到 `resources/app.host-relax-staging-*`，全部补丁写完后才做 app/asar 交换；任一步失败回滚 staging、`.bak` 和旧 app。`--dry-run` 与 `--yes` 都会先跑 preflight（DSH 是否运行、宿主版本、必需锚点、磁盘空间、目录可写）。
+- **备份/还原**：`manifest.json` 记录原 asar 的 sha256、补丁、时间；`status` 带备份摘要与校验，新增 `backups`、`verify`、`restore`、`cleanup --keep N`。`restore` 与 `revert` 都先校验备份哈希，不匹配默认拒绝（`--force` 例外）。
+- **严格补丁状态**：每个补丁区分 `ready / applied / partial / missing`；部分命中不再算 OK，不再误报已应用。修正失效锚点（subagent-depth 旧 schema、bash 过时提示），11 项补丁在 DSH 0.2.2-rc.5 全部 `ready`。
+- **权限包**：`permissions-preview` 给出 diff；已有 `base` / `permission` 行默认拒绝，`--force` 才追加；写入改为备份 + 临时文件原子替换；`RESTORE-AI.md` 同步新回滚方式。
+- **版本**：主包与 host-relax 均为 **1.4.1**（host-relax 跟随主包）。
+- **测试**：主包 46 项；host-relax 新增权限块 preview/apply/revert/冲突测试；真实 asar 假安装验证 apply → status（sha 校验）→ revert（原 asar 哈希一致）。
+
+## 1.4.0（2026-12-09）
+
+主包大更新：任务账本 + 压缩后重锚；host-relax 版本跟随主包，本轮无宿主补丁功能变化。
+
+- **任务账本**：`updateTaskLedger` 把任务卡 `Goal / Acceptance / Must keep / Planned files`、本轮成功/失败工具数、交付声明和 `[UNFINISHED]` 合并进按 session 保存的内存账本。
+- **压缩后重锚**：长历史把任务卡挤出时，pre-step 注入精简 `[TASK LEDGER]`，只提醒目标、验收和当前一项未完成项；没有任务卡且有账本时触发。
+- **交付状态**：`[DELIVERY CHECK]` / `【交付核对` 且无未完成项时标记 delivered，减少重复提醒。
+- **配置/UI**：`taskLedger` 默认 `true`，设置卡第 6 个开关；关闭后不记账、不重锚。
+- **版本**：host-relax 1.4.0 与主包同版，仅版本号变化。
+- **测试**：46 项。
+
+## 1.3.0（2026-12-09）
+
+主包大更新：证据验收 v2 + 工具被拒恢复。
+
+- **工具证据 v2**：`turnToolEvidence` 把本轮 `tool/call` 参数与 `tool/result`（结果文本、`isError`、error code）合并；验收不再把“命令失败/权限被拒”当成产物证据。
+- **验收收紧**：所有工具都失败却声称完成 → `tool-failed`；声称的产物只出现在失败结果里 → `missing-artifacts`；成功结果或 cwd 下真实文件才计入证据。
+- **工具拒绝恢复**：识别 permission/approval/sandbox 类失败，注入 `[TOOL DENIAL RECOVERY]`，要求换允许路径或报告具体阻塞，不重放同一个被拒调用，也不把被拒调用写成完成。
+- **边界**：仍只注入纠正消息/改请求副本，不执行工具、不改 session log、不绕过审批或沙箱。
+- **测试**：43 项主包测试通过（新增证据合并、失败证据、工具拒绝纠正）。
+
+## 1.2.3（2026-12-09）
+
+主包小更新：重新显示 host-relax 的只读状态卡；host-relax 版本跟随主包。
+
+- **只读状态卡**：设置卡新增 host-relax 区块，显示状态（sealed / 已解包 / 已应用）、CLI 版本、DSH 版本、补丁命中数、已生效数、最近备份时间。
+- **只读检查**：只提供「刷新状态」和「检查兼容性」；检查走 `doctor --json`，不写宿主、不应用补丁。
+- **没有应用按钮**：`apply`/`revert` 仍然只能在 DSH 完全退出后走独立 CLI；UI 不提供按钮，避免误点。
+- **status 增强**：host-relax `statusCore` 增加备份摘要；未应用时不返回旧备份，避免把历史测试备份误显示成当前状态。
+- **Electron asar 修复**：host-relax CLI 在 `ELECTRON_RUN_AS_NODE` 下显式 `process.noAsar = true`，否则 Electron 的 fs 包装会把 `app.asar` 当归档路径，读不到真实文件。
+- **测试**：41 项主包测试保持通过；host-relax 1.2.3 状态/doctor 只读检查在真实 DSH 0.2.2-rc.5 上通过。
+
+## 1.2.2（2026-12-09）
+
+主包小更新：删除 1.1 的 read-caps/host-relax UI 控制面；host-relax 版本改为跟随主包。
+
+- **删除主包 UI**：设置卡里的 host-relax 状态、预览、应用、还原、确认框全部移除；`client.js` 不再注册 host-relax 区块。
+- **删除旧控制面**：`index.js` 移除 `hostRelax.*` RPC、PowerShell 启动与 `host-relax.ps1` 路径；删除 `host-relax/host-relax.ps1`、`host-relax.patch.yml` 和旧 PS 测试，避免被误当成可用功能。
+- **保留 2.0 CLI**：主包仍携带 host-relax 2.0 的 `lib/`、`bin/`、`host-relax.cmd` 与还原文档；`apply`/`revert` 继续由外部 CLI 在 DSH 关闭时执行。
+- **版本跟随**：host-relax `package.json` 从 `2.0.0` 改为 `1.2.2`，与主包同版本；以后每次发版同步改两个 `package.json`。
+- **测试**：41 项主包测试保持通过；host-relax 的 27 项测试脚本随旧 `tests/test-host-relax.ps1` 删除，后续以 `node --test`/独立脚本补齐。
+- **迁移**：从 1.2.1 升 1.2.2 需重装主包；profile 配置不变。之前 UI 里的 read-caps 状态不再显示，read 上限如需调整，走 host-relax 2.0 或手工 profile。
+
+## 1.2.1（2026-12-09）
+
+主包小更新：加 profile 覆盖检测，并把 host-relax 2.0 打进主包。
+
+- **profile 覆盖检测**：启动时读 `%DSH_PROFILE_DIR%\cordis.patch.yml` 里 `zero-refusal` 的 `models`，与卡片当前配置对比；不一致时写 `profile-mismatch` 诊断，状态里带 `profile.models` / `profile.mismatch`。
+- **host-relax 2.0**：主包开始携带 host-relax 2.0 的核心补丁引擎和权限包（默认关）；旧 `host-relax.ps1` 保留，兼容 1.1 的 read-caps 卡。
+- **测试**：保持 41 项；新增的检测只读 profile，不改 profile。
+- **迁移**：从 1.2.0 升 1.2.1 需重装主包；profile 配置不变。host-relax 2.0 需要单独查看 `host-relax/README.md`，`apply` 仍要退出 DSH 后手动执行。
+
+## 1.2.0（2026-12-09）
+
+主包行为层：clean replay + assemble 契约缺失兜底；host-relax 仍 1.1.0，不跟着升。
+
+- **clean replay**：拒答后 `agent.steer()` 时记录拒答文本；下一次 `llm/stream` 发现同一 session 的请求仍带着它，就在**请求副本**里去掉那条 assistant 文本再发。Session log、UI、历史消息都不改写；纯文本拒答整条去掉，带工具调用的拒答只去 text block，保留 tool-call/tool-result 配对。
+- **保留输入**：原始用户请求、任务卡、工具结果、纠正指令都不动；只删除拒答本身，避免模型反复看到自己上一句“不能做”。
+- **assemble 兜底**：`system-prompt/assemble` 发现 `zero-refusal:directive` 被 complete 人格或别的插件挤掉时，按当前配置重新插入同一段契约（`fusion.js` 的 `blockText`），不再只记录 `contract-missing`。
+- **测试**：新增 3 项（complete persona 补契约、clean replay 去拒答保留工具调用、`llm/stream` 集成路径），共 41 项。
+- **不做**：不改 session log、不做全文无差别 steer、不无限重试；clean replay 只作用于拒答，不作用于缩水/拖延/验收。
+- **迁移**：从 1.1.0 升 1.2.0 需重装主包；profile patch 的 8 个字段不变，无需改配置。host-relax 独立包仍 1.1.0。
+
+## 1.1.0（2026-12-09）
+
+主包与 host-relax 都升 1.1.0；把 host-relax 的预览/应用/还原接进 Web 设置卡，提示词与重试层不变。
+
+- **host-relax 控制面**：设置卡新增 host-relax 区，显示当前 read 上限、4000/100 KB 期望值、备份数、最新备份；提供“预览 / 应用 / 还原”，应用和还原都需二次确认。
+- **同一套脚本**：UI 通过主包 RPC 调 `host-relax.ps1`，不是第二套写文件逻辑；预览只跑 `-DryRun`，应用/还原仍只改 profile `cordis.patch.yml`。
+- **失败安全**：脚本失败自动回滚；UI 显示具体错误，不把失败画成成功；成功后提示重启 DSH。
+- **CLI 兼容**：host-relax 1.1.0 新增 `-Json`，`status/dry-run/apply/revert` 都可机读；不传 `-Json` 时保持原来的中文文本输出。
+- **host-relax UI 卡**：`client.js` 新增 host-relax 卡、确认框、预览块和错误提示；`index.js` 新增 `hostRelax.status/dryRun/apply/revert` RPC。
+- **测试**：主包 38 项、host-relax 27 项；新增 JSON 输出、RPC 写权限、UI 确认路径覆盖。
+- **迁移**：从 1.0.0 升 1.1.0 需重装主包；host-relax 0.1.0 的旧包仍可用，但 UI 控制面只认主包 1.1.0 自带的 1.1.0 脚本。旧备份目录不变。
+
+## 1.0.0（2026-12-09）
+
+主包新增 Web 设置卡；提示词与重试行为不变。
+
+> 版本号规则调整：原 `0.10.0` 按“第二级满十进第一级”重编为 `1.0.0`，功能与 0.10.0 完全相同。已装 0.10.0 的 profile patch 不需要改，重装 1.0.0 即可。
+
+- **设置卡**：在 DSH 插件管理页的 bundle 配置区注册 `plugins.bundle.config` 卡（`key: 'dsh-zero-refusal'`），显示版本、模型路由、称谓、契约版本、5 个生效组件。
+- **5 个开关**：系统提示词契约、交付验收、指令对齐、拖延提醒、身份中和。开关通过 `configEditor` 写回 profile，普通字段会重启插件；卡片断开后重新打开设置即可。
+- **只读状态**：当前 profile 不允许写配置时（`writable: false`）只显示状态，不显示可点击的假开关。
+- **host-relax 状态**：卡片显示 host-relax 0.1.0 的默认关闭状态与 CLI 命令；按约定第一版 UI 不提供 apply/revert 按钮，仍走 `host-relax.ps1`。
+- **RPC**：host 在 `connection.rpc` 注册 `/dsh-zero-refusal`，`status` 只读，`set` 只允许 `enabled/systemSection/acceptanceGuard/instructionGuard/nudgeDeferral/neutralizeIdentity/contract/maxRetries`；`models/address/customContract/debugLog` 仍只走 profile patch。
+- **构建**：`client.js` 进入三个发行包，`build-zips.ps1` 断言必需文件包含它；新增 1 项 UI RPC 自测，共 38 项。
+- **迁移**：0.9.0 的 profile patch 不需要改；`dsh.client` 只影响 Web 页面，headless/GUI 无连接时 UI 不注册。
+- **未做**：host-relax 的 UI 按钮（等 CLI 的 dry-run/回滚验证稳定后再接）。
+
+## 0.9.0（2026-12-09）
+
+主包行为层未改；这次把“宿主能力调整”拆成独立补丁包 `host-relax`，read-caps 作为它的首个功能，不再单独发包。
+
+- **配套 host-relax 0.1.0**：`readLimit` 2000 → 4000 行、`readMaxBytes` 50 KB → 100 KB；只改 profile `cordis.patch.yml`，不改 app.asar；默认关，`apply`/`revert` 走 CLI。
+- **备份与 AI 还原**：每次操作前备份 `cordis.patch.yml`，写 `manifest.json`（前后 SHA256）与 `RESTORE-AI.md`；覆盖正常 revert、DSH 打不开时手删标记块、用备份覆盖、临时移走 profile 补丁、恢复验证。
+- **冲突保护**：已有手写 `tool-fs` 条目时拒绝追加，除非 `-Force`。
+- **主包文档**：README / USAGE / CHANGELOG 增加 host-relax 入口；主包 0.8.0 的提示词、重试、验收行为不变。
+- **未做**：主包 UI 控制面（之前讨论的“状态 + 开关”），当前 host-relax 用 CLI 管理。
+
+## host-relax 0.1.0（2026-12-09）
+
+独立补丁包，不在主包内；当前功能 `read-caps`，入口 `host-relax.ps1 -Feature read-caps`。
+
+- **read 上限**：`tool-fs` 的 `readLimit` 2000 → 4000 行、`readMaxBytes` 50 KB → 100 KB；其他工具配置保持默认。
+- **不改 app.asar**：通过 profile `cordis.patch.yml` 覆盖 `tool-fs` 配置实现；只改一个 YAML 文件，不碰安装目录。
+- **默认关**：`apply` 才写入；`revert` 恢复官方值；改完需重启 DSH。
+- **备份**：写入 `%USERPROFILE%\.dsh\backups\zero-refusal-host-relax\`。
+- **自测 20 项**：apply/重复 apply/status/revert/restore/备份/还原说明/冲突与标记唯一性。
+
+## host-relax 1.1.0（2026-12-09）
+
+- **`-Json`**：`status/dry-run/apply/revert/list/restore` 输出单一 JSON 对象，字段含 `ok/version/action/installed/applied/readLimit/readMaxBytes/expected*/backupCount/latestBackup/changed/requiresRestart/block/error`；错误也走 JSON 并 exit 1。
+- **UI 控制面**：主包 1.1.0 的 RPC 直接调用本脚本；主包安装后脚本位于 `<插件>/host-relax/host-relax.ps1`。
+- **BOM 修复**：`host-relax.ps1` 保存为 UTF-8 BOM，Windows PowerShell 5.1 的 `powershell.exe` 也能正确解析中文，不再因无 BOM 出现语法错误。
+- **测试 27 项**：新增 JSON status/dry-run/apply/status/revert、冲突 apply 的 `ok:false` 与退出码 1。
+- **迁移**：独立包从 0.1.0 升 1.1.0，行为与备份目录不变；主包 1.1.0 已内置同一份脚本，通常不需要单独安装独立包。
+
 ## 0.8.0
 
 提示词融合与身份中和；行为层（拒答正则、4 级阶梯、重试预算）未改。

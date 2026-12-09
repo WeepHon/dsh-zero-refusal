@@ -43,6 +43,12 @@ $manifestPath = Join-Path $root 'package.json'
 $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
 
 if (-not $Version) { $Version = $manifest.version }
+if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
+  throw "版本号必须是 major.minor.patch：$Version"
+}
+if ([int]$Matches[2] -ge 10) {
+  throw "第二级版本号必须小于 10（满十进第一级）：$Version。规则见 docs/VERSIONING.zh.md"
+}
 if (-not $OutDir) { $OutDir = Join-Path $root 'dist' }
 $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -58,9 +64,9 @@ function Write-Utf8NoBom([string]$Path, [string]$Text) {
 
 # 参与打包的顶层条目（存在才复制）
 $payload = @(
-  'index.js', 'contract.js', 'fusion.js', 'cordis.patch.yml', 'package.json',
+  'index.js', 'client.js', 'contract.js', 'fusion.js', 'profiles.js', 'gateway.js', 'cordis.patch.yml', 'package.json',
   'icon.svg', 'README.md', 'README_EN.md', 'LICENSE', 'DISCLAIMER.md', 'SECURITY.md', '.github', 'CHANGELOG.md', 'install.ps1',
-  'locale', 'docs', 'examples', 'scripts', 'tests', '.gitignore'
+  'host-relax', 'locale', 'docs', 'examples', 'scripts', 'tests', '.gitignore'
 )
 $runtimeOnly = @('.git', 'node_modules', 'dist', 'zero-refusal.log', '.audit', '.scan', '.stage', '.build-tmp')
 
@@ -206,7 +212,7 @@ function Assert-Zip([string]$ZipPath, [string[]]$Models) {
     throw "cordis.patch.yml 的 models 不符：$ZipPath，期望 $expected"
   }
   Assert-PatchParses $ZipPath $Models
-  foreach ($required in @('index.js', 'contract.js', 'fusion.js', 'tests/selftest.mjs', 'docs/USAGE.zh.md', 'LICENSE')) {
+  foreach ($required in @('index.js', 'client.js', 'contract.js', 'fusion.js', 'profiles.js', 'gateway.js', 'scripts/eval.mjs', 'docs/EVAL.zh.md', 'host-relax/host-relax.cmd', 'host-relax/RESTORE-AI.md', 'tests/selftest.mjs', 'docs/USAGE.zh.md', 'LICENSE')) {
     $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
     try {
       $found = $zip.Entries | Where-Object { $_.FullName.EndsWith($required.Replace('\', '/')) }

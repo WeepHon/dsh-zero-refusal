@@ -9,12 +9,17 @@
       config:
         enabled: true
         models: ['*']
+        modelProfile: auto
+        gatewayDiagnostics: true
+        hostStartupCheck: true
         maxRetries: 4
         escalation: true
         assembleWatch: true
         fidelityGuard: true
         acceptanceGuard: true
         instructionGuard: true
+        # 1.4.0：跨轮任务账本 + 任务卡被压缩后的精简重锚。
+        taskLedger: true
         # 身份中和默认关；开启后删宿主身份段、洗品牌词，但仍保留本包的称谓。
         # 说明见 docs/IDENTITY-NEUTRALIZATION.zh.md。
         neutralizeIdentity: false
@@ -22,5 +27,7 @@
         systemSection: true
         contract: full
         nudgeDeferral: true
+        # 1.7.0：误报豁免正则（默认空）。匹配到的回复不触发纠正，也不消耗重试预算。
+        exemptPatterns: []
         debugLog: ''
 

@@ -1,6 +1,6 @@
 # dsh-zero-refusal 维护手册
 
-**版本：0.4.0** ｜ 面向：以后接手这个项目的任何模型/人 ｜ 配套：[USAGE.zh.md](USAGE.zh.md)（怎么用）、[DSH-INTERNALS.zh.md](DSH-INTERNALS.zh.md)（DSH 内部机制）
+**版本：1.2.1** ｜ 面向：以后接手这个项目的任何模型/人 ｜ 配套：[USAGE.zh.md](USAGE.zh.md)（怎么用）、[DSH-INTERNALS.zh.md](DSH-INTERNALS.zh.md)（DSH 内部机制）
 
 这份文档只回答一件事：**要改这个插件时，改哪里、怎么验证、怎么发版、哪里会踩坑。**
 
@@ -24,10 +24,17 @@
 
 ---
 
-## 2. 代码地图（0.4.0，`index.js` 约 550 行）
+## 2. 代码地图（1.2.3，`index.js` 约 2,000 行）
 
 | 位置 | 作用 | 改它的场景 |
 | --- | --- | --- |
+| `index.js` 顶部 | `PLUGIN_VERSION`、`RPC_CHANNEL='/dsh-zero-refusal'`、`UI_SETTABLE` | 改 UI 版本与可写字段 |
+| `index.js` `statusPayload()` / `handleRpc()` | 设置卡 RPC：`status` / `set` / `hostRelax.status` / `hostRelax.check`；`set` 走 `configEditor.edit(ctx.fiber.entry, …)`；hostRelax 只读，调 `host-relax.js --json` | 加 UI 开关、改状态字段 |
+| `index.js` `ctx.inject(['settings'], …)` | `settings.configure({auto:false}, ctx.fiber)` 把插件挂到设置卡；失败只记 `ui-settings-failed` | UI 不显示时先看日志这行 |
+| `index.js` `ctx.inject(['connection'], …)` | `connection.rpc.handle('/dsh-zero-refusal', …)`；headless/CLI 下自动跳过 | 改 RPC 协议 |
+| `client.js` | ModuleLoader 工厂、`ZeroRefusalCard`、`HostRelaxCard`、5 开关、zh/en 字典、CSS；host-relax 只读 | 改设置卡外观/文案 |
+| `host-relax/bin/host-relax.js` | 独立 CLI：`status/check/apply/revert/doctor`、`--permissions`；app.asar 补丁引擎；Electron 下设 `process.noAsar` | 改补丁目标/备份逻辑 |
+| `host-relax/lib/patches.js` | 11 个宿主补丁锚点；`check` 只读匹配 | 适配新 DSH 版本 |
 | `index.js:40-46` | `name` / `inject(['systemPrompt','tools'])` | 极少改；去掉 `tools` 会让 `dump_system_prompt` 消失 |
 | `index.js:48-63` | 读包内 `package.json` 的 `dshZeroRefusal.models` 作默认 | 发"全模型包"时由构建脚本注入，不要手改 |
 | `index.js:65-80` | 从 `process.resourcesPath` 解析 asar 路径，动态 import `dsh-tool`/`dsh-scope` | DSH 升级换路径时；import 失败只损失工具 |
@@ -43,6 +50,9 @@
 | `index.js:333-358` | `apply` 入口、`read()`、`trace('apply')` | — |
 | `index.js:373-401` | `watchContract`（每会话一次 assemble 自检） | 自检逻辑/日志字段 |
 | `index.js:404-421` | 层 1：`ctx.systemPrompt.section({order: 1, text: contractText})` | 契约注入顺序/过滤 |
+| `index.js` `renderContract()` / `fuseAssembly()` | 1.2.0：section 与 assemble 共用契约文本；assemble 缺段时补回 | 改契约或补回规则 |
+| `index.js` `cleanReplayMessages()` / `cleanReplayPending` | 1.2.0：拒答后的请求副本去掉拒答文本；工具调用配对保留 | 改重试清理逻辑 |
+| `index.js` `ctx.on('llm/stream', …)` | 1.2.0：请求发出前拦截，递归 `ctx.llm.stream(cleaned)` | 请求层问题 |
 | `index.js:427-470` | `dump_system_prompt` 工具注册与 assemble 兜底 | 工具参数/输出/scope |
 | `index.js:475-492` | 层 2：`agent/pre-step` | 每步指令的注入条件 |
 | `index.js:496-547` | 层 3/4/5：`agent/turn-stopping` | 拒答/拖延/验收判定、阶梯、预算 |
@@ -192,7 +202,7 @@ pwsh -NoProfile -File C:\Users\WeepHon\Documents\DSH\dsh-zero-refusal\scripts\bu
 ## 6. 版本升级 checklist（每次发版照抄）
 
 1. 改代码；同步改 `contract.js` / `index.js` 头注释的版本号。
-2. 只升 `package.json` 的 `version`；`install.ps1` 从 `package.json` 读取版本，不再手改。
+2. 按 [VERSIONING.zh.md](VERSIONING.zh.md) 决定升哪一级：小更新只加第三级，大更新只加第二级，第二级满十进第一级；只改 `package.json` 的 `version`，`install.ps1` 自动读取。
 3. 更新 `README.md`：版本引用、配置示例、配置表（新增键必须进表）。
 4. 更新 `docs/USAGE.zh.md`：版本头、§3.3 配置表、§5 验证步骤/日志字段、§9 版本表加一行。
 5. 更新 `docs/MAINTENANCE.zh.md`（本文件）：代码地图行号、升级手册、坑表。
@@ -200,7 +210,7 @@ pwsh -NoProfile -File C:\Users\WeepHon\Documents\DSH\dsh-zero-refusal\scripts\bu
 7. 跑 `tests\selftest.mjs` + 真实探针；记录日志证据（`apply` / `turn-stopping` / `steer`）。
 8. 用 pwsh 7 打包（脚本自带版本/models/文件断言）；记 SHA256；重挂载并确认 `version` 与 `apply`；把包与哈希发给用户。
 
-> 版本号规则：行为变更升 minor（0.3→0.4）；纯文档/打包升 patch（0.4.0→0.4.1）；破坏配置兼容升 major。
+> 版本号规则见 [VERSIONING.zh.md](VERSIONING.zh.md)：小更新只加第三级；大更新只加第二级且第三级不变；第二级满十进第一级（例如 `0.9.3 → 1.0.3`）。构建脚本会拒绝第二级 ≥ 10。
 
 ---
 
@@ -267,6 +277,8 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
 ## 10. 交接给新 AI 的最短提示
 
 > 这个仓库是 DSH 插件 `dsh-zero-refusal`：用 `agent/pre-step` 注入指令、`agent/turn-stopping` 检测拒答/拖延并用 `agent.steer()` 重试。先读 `docs/MAINTENANCE.zh.md` 的代码地图与升级 checklist，再读 `docs/USAGE.zh.md` 的配置表。改层 3 前先读“三不变量”。测试用 `tests\selftest.mjs`，打包用 `pwsh -File scripts\build-zips.ps1`，安装用 `plugin_manager remove_bundle` + `install_bundle`。发版必须更新 README/USAGE/MAINTENANCE/CHANGELOG 四处版本与文档。
+
+
 
 
 

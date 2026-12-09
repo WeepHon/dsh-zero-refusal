@@ -14,6 +14,7 @@
   ],
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./contract": "./contract.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
@@ -21,6 +22,18 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
     }
   },
   "scripts": {
@@ -28,9 +41,13 @@
   },
   "files": [
     "index.js",
+    "client.js",
+    "host-relax",
     "scripts",
     "contract.js",
     "fusion.js",
+    "profiles.js",
+    "gateway.js",
     "cordis.patch.yml",
     "locale",
     "icon.svg",
@@ -46,7 +63,7 @@
     "README_EN.md",
     ".github"
   ],
-  "version": "0.8.0",
+  "version": "1.7.0",
   "dshZeroRefusal": {
     "models": [
       "*"

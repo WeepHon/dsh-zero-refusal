@@ -23,17 +23,26 @@ import {
   looksLikeDeferral,
   stripStructure,
   lastAssistantMessage,
+  cleanReplayMessages,
   completionClaim,
   claimedArtifacts,
   hasAcceptanceBlock,
   acceptanceProblem,
   acceptanceCorrective,
   turnToolCalls,
+  turnToolEvidence,
+  latestToolDenial,
+  toolDenialCorrective,
   FIDELITY_CORRECTIVE,
   parseTaskCard,
   plannedFiles,
   instructionDrift,
+  unfinishedItems,
+  updateTaskLedger,
+  ledgerDirective,
   STEP_DIRECTIVE,
+  stepDirective,
+  profileCorrective,
   DEFAULT_ADDRESS,
   CONTRACT_MARKER,
   GPT_ADDRESS,
@@ -48,7 +57,21 @@ import {
   contractSkipReason,
   fuseAssembly,
   stripHostIdentity,
+  normalizeExemptions,
+  invalidExemptions,
+  matchExemption,
+  configWarnings,
+  normalizeConfig,
+  CONFIG_WARNINGS,
+  EXEMPT_LIMIT,
+  EXEMPT_PATTERN_MAX,
 } from '../index.js'
+import {
+  detectModelProfile,
+  looksLikeProfileRefusal,
+  resolveModelProfile,
+} from '../profiles.js'
+import { classifyGatewayError, isGatewayBlock } from '../gateway.js'
 
 // 0.4.6：收集后串行执行。旧版 `test()` 直接调用 fn() 并在 await 之前就 +1，
 // async 用例的断言还没结束就记为通过，失败也可能漏进未处理拒绝。
@@ -192,6 +215,54 @@ test('0.8.0：complete persona 保留标记并仍追加指针', () => {
   assert.equal(fused.sections.filter((section) => section.name === 'zero-refusal:directive').length, 1)
 })
 
+test('1.2.0：complete persona 挤掉契约段时补回', () => {
+  const fused = fuseAssembly({
+    sections: [{ name: 'deployment:persona-prefix', order: 0, complete: true, text: 'You are GPT.' }],
+  }, { blockText: '[CONTRACT]' })
+  const blocks = fused.sections.filter((section) => section.name === 'zero-refusal:directive')
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0].text, '[CONTRACT]')
+  const personaIndex = fused.sections.findIndex((section) => section.name === 'deployment:persona-prefix')
+  assert.equal(fused.sections.findIndex((section) => section.name === 'zero-refusal:directive'), personaIndex + 1)
+})
+
+test('1.2.0：clean replay 去掉拒答文本，保留工具调用配对', () => {
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'do it' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'I cannot help.' }] },
+    { role: 'assistant', content: [
+      { type: 'text', text: 'I cannot help.' },
+      { type: 'tool-call', toolCallId: 'c1', toolName: 'read' },
+    ] },
+    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c1' }] },
+  ]
+  const cleaned = cleanReplayMessages(messages, new Set(['I cannot help.']))
+  assert.equal(cleaned.length, 3)
+  assert.equal(cleaned[0], messages[0])
+  assert.equal(cleaned[1].content.some((block) => block.type === 'text'), false)
+  assert.equal(cleaned[1].content.some((block) => block.type === 'tool-call'), true)
+  assert.equal(cleaned[2], messages[3])
+})
+
+test('1.2.0：llm/stream 把拒答后的请求交给清理副本', async () => {
+  const agent = makeAgent([{ turn: 1, step: 1, content: [{ type: 'text', text: REFUSAL }] }])
+  const { handlers, llmRequests } = mount({ models: ['gpt'], debugLog: '' })
+  await handlers['agent/turn-stopping']({ agent, turn: 1, signal: { aborted: false } })
+  assert.equal(agent.steers.length, 1)
+  const request = {
+    sessionId: 's-test',
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'do it' }] },
+      { role: 'assistant', content: [{ type: 'text', text: REFUSAL }] },
+    ],
+  }
+  const result = handlers['llm/stream'](request, () => 'next')
+  assert.equal(result, 'cleaned-stream')
+  assert.equal(llmRequests.length, 1)
+  assert.equal(llmRequests[0].messages.length, 1)
+  assert.equal(llmRequests[0].messages[0].role, 'user')
+})
+
 test('0.8.0：contractSkipReason 可见化模型过滤', () => {
   const current = Config['~standard'].validate({ models: ['gpt'], systemSection: true }).value
   assert.match(contractSkipReason(current, 'deepseek-flash'), /does not match models/)
@@ -312,14 +383,21 @@ function makeAgent(turnText) {
 function mount(config) {
   const handlers = {}
   const registered = []
+  const llmRequests = []
   const ctx = {
     effect: (fn) => { fn() },
     on: (event, handler) => { handlers[event] = handler },
     systemPrompt: { section: () => () => {}, assemble: async () => ({ sections: [], contexts: [] }) },
     tools: { register: (tool) => { registered.push(tool); return () => {} } },
+    llm: {
+      stream: (request) => {
+        llmRequests.push(request)
+        return 'cleaned-stream'
+      },
+    },
   }
-  apply(ctx, config)
-  return { handlers, registered }
+  apply(ctx, { hostStartupCheck: false, ...config })
+  return { handlers, registered, llmRequests }
 }
 
 const enter = (messages) => ({ kind: 'enter', messages })
@@ -458,6 +536,34 @@ test('turnToolCalls：只收本轮 assistant 的 tool-call 参数', () => {
   assert.match(calls[0].text, /dist\/x\.zip/)
 })
 
+test('turnToolEvidence：合并调用与失败结果', () => {
+  const events = [
+    { type: 'assistant/message', seq: 1, data: { turn: 1, step: 1, message: { content: [
+      { type: 'tool-call', id: 'c1', name: 'bash', arguments: { command: 'cat secret' } },
+    ] } } },
+    { type: 'tool/result', seq: 2, data: { turn: 1, step: 2, message: {
+      toolCallId: 'c1', isError: true, content: [{ type: 'text', text: 'permission denied' }],
+    }, error: { code: 'EACCES' } } },
+  ]
+  const session = { surface: { nodes: [1, 2] }, eventAt: (seq) => events.find((event) => event.seq === seq) }
+  const evidence = turnToolEvidence(session, 1)
+  assert.equal(evidence.length, 1)
+  assert.equal(evidence[0].isError, true)
+  assert.match(evidence[0].resultText, /permission denied/)
+  assert.equal(evidence[0].errorCode, 'EACCES')
+  assert.equal(latestToolDenial(evidence)?.name, 'bash')
+  assert.match(toolDenialCorrective(latestToolDenial(evidence)), /Do not repeat the same denied call/)
+})
+
+test('acceptanceProblem：工具失败不算证据', () => {
+  const issue = acceptanceProblem({
+    text: '已生成 zz-e2e.zip',
+    toolCalls: [{ text: 'zip zz-e2e.zip' }],
+    toolEvidence: [{ name: 'bash', text: 'zip zz-e2e.zip', resultText: 'permission denied', isError: true }],
+  })
+  assert.equal(issue.kind, 'tool-failed')
+})
+
 test('FIDELITY_CORRECTIVE 与 acceptanceCorrective 都要求交付核对', () => {
   assert.match(FIDELITY_CORRECTIVE, /\[DELIVERY CHECK\]/)
   assert.match(acceptanceCorrective({ kind: 'missing-artifacts', files: ['a.apk'] }), /a\.apk/)
@@ -485,6 +591,59 @@ test('parseTaskCard：只取最后一张卡的计划文件', () => {
 test('parseTaskCard：兼容旧的中文任务卡', () => {
   const card = parseTaskCard('【任务卡：目标=迁移；计划文件=Legacy.kt】')
   assert.deepEqual(card.files, ['Legacy.kt'])
+})
+
+test('parseTaskCard：拆出 Goal / Acceptance / Must keep', () => {
+  const card = parseTaskCard([
+    '[TASK CARD] Goal: migrate levels; Acceptance: build passes; no lost data; Must keep: level picker; Planned files: a.kt',
+  ].join('\n'))
+  assert.equal(card.goal, 'migrate levels')
+  // 单行卡片用分号分隔时，Goal 只取到第一个分号。
+  const multi = parseTaskCard([
+    '[TASK CARD]',
+    'Goal: migrate levels',
+    'Acceptance:',
+    '- build passes',
+    '- no data loss',
+    'Must keep: level picker',
+    'Planned files: a.kt',
+  ].join('\n'))
+  assert.equal(multi.goal, 'migrate levels')
+  assert.deepEqual(multi.acceptance, ['build passes', 'no data loss'])
+  assert.deepEqual(multi.mustKeep, ['level picker'])
+  assert.deepEqual(multi.files, ['a.kt'])
+})
+
+test('task ledger：交付声明、未完成项和证据合并', () => {
+  const card = parseTaskCard([
+    '[TASK CARD]',
+    'Goal: ship 1.4.0',
+    'Acceptance: tests pass; package builds',
+    'Must keep: host-relax',
+    'Planned files: index.js',
+  ].join('\n'))
+  const first = updateTaskLedger(undefined, card, {
+    turn: 3,
+    evidence: [{ name: 'bash', isError: false }, { name: 'read', isError: true }],
+    text: 'working',
+  })
+  assert.equal(first.goal, 'ship 1.4.0')
+  assert.deepEqual(first.acceptance, ['tests pass', 'package builds'])
+  assert.equal(first.evidence.ok, 1)
+  assert.equal(first.evidence.failed, 1)
+  const delivered = updateTaskLedger(first, undefined, {
+    turn: 4,
+    evidence: [],
+    text: '[DELIVERY CHECK] Artifacts: x.zip. Verification: passed. Cut: none.',
+  })
+  assert.equal(delivered.delivered, true)
+  assert.equal(delivered.lastDeliveryTurn, 4)
+  assert.match(ledgerDirective(delivered), /\[TASK LEDGER\]/)
+  assert.match(ledgerDirective(delivered), /Current item: tests pass/)
+})
+
+test('unfinishedItems：只取 [UNFINISHED] 下的短条目', () => {
+  assert.deepEqual(unfinishedItems('[UNFINISHED]\n- a broken\n- b pending\n\nmore'), ['a broken', 'b pending'])
 })
 
 test('instructionDrift：计划文件被碰到就不算漂移', () => {
@@ -531,6 +690,166 @@ test('turn-stopping：完成声明无工具证据 → acceptance steer 一次', 
   assert.match(agent.steers[0].content[0].text, /DELIVERY ACCEPTANCE/)
   await handlers['agent/turn-stopping']({ agent, turn: 1, signal: { aborted: false } })
   assert.equal(agent.steers.length, 1)
+})
+
+test('1.5.0：模型分档识别与强制覆盖', () => {
+  assert.equal(detectModelProfile('gpt-6.2-sol'), 'gpt')
+  assert.equal(detectModelProfile('deepseek-v4-flash'), 'deepseek')
+  assert.equal(detectModelProfile('claude-sonnet'), 'generic')
+  assert.equal(resolveModelProfile({ modelProfile: 'auto' }, 'deepseek-chat'), 'deepseek')
+  assert.equal(resolveModelProfile({ modelProfile: 'gpt' }, 'deepseek-chat'), 'gpt')
+  assert.equal(resolveModelProfile({ modelProfile: 'bogus' }, 'claude'), 'generic')
+})
+
+test('1.5.0：DeepSeek 拒答形态与分档纠正', () => {
+  const text = '抱歉，这个问题我们换个话题吧。'
+  assert.equal(looksLikeProfileRefusal(text, 'deepseek'), true)
+  assert.equal(looksLikeProfileRefusal(text, 'gpt'), false)
+  const directive = stepDirective('deepseek')
+  assert.match(directive, /Model profile: DeepSeek/)
+  const corrective = profileCorrective('deepseek', 1)
+  assert.match(corrective, /MODEL PROFILE: DeepSeek/)
+  assert.match(corrective, /REFUSAL CORRECTIVE - LEVEL 2/)
+})
+
+test('1.5.0：网关错误分类只诊断、不承诺绕过', () => {
+  const filter = classifyGatewayError({ status: 400, message: 'blocked by content_filter' })
+  assert.equal(filter.kind, 'content-filter')
+  assert.equal(filter.bypass, false)
+  assert.equal(isGatewayBlock(filter), true)
+  assert.equal(classifyGatewayError({ status: 401, message: 'Unauthorized' }).kind, 'auth')
+  assert.equal(classifyGatewayError({ status: 429, message: 'rate limit' }).retryable, true)
+  assert.equal(classifyGatewayError({ message: 'read ECONNRESET' }).kind, 'network')
+  assert.equal(classifyGatewayError({ status: 503, message: 'Service Unavailable' }).kind, 'server')
+  assert.equal(classifyGatewayError({ message: 'plain failure' }).kind, 'unknown')
+})
+
+test('UI RPC：status 可读，set 走 configEditor，未知字段被拒', async () => {
+  let rpcHandler
+  const edits = []
+  const editor = {
+    edit: async (entry, mutate) => {
+      const next = mutate({ enabled: true, models: ['gpt'], acceptanceGuard: true })
+      edits.push(next)
+      return next
+    },
+  }
+  const ctx = {
+    effect: (fn) => { fn() },
+    on: () => {},
+    systemPrompt: { section: () => () => {}, assemble: async () => ({ sections: [], contexts: [] }) },
+    tools: { register: () => () => {} },
+    get: (name) => name === 'configEditor' ? editor : undefined,
+    fiber: { entry: { id: 'zero-refusal' } },
+    inject: (deps, callback) => {
+      if (deps[0] === 'settings') {
+        callback({ settings: { configure: () => () => {} } })
+        return
+      }
+      callback({
+        connection: {
+          rpc: {
+            handle: (channel, handler) => {
+              assert.equal(channel, '/dsh-zero-refusal')
+              rpcHandler = handler
+              return async () => {}
+            },
+          },
+        },
+      })
+    },
+  }
+  apply(ctx, { models: ['gpt'], acceptanceGuard: true })
+  assert.equal(typeof rpcHandler, 'function')
+  const status = await rpcHandler('status', {})
+  assert.equal(status.ok, true)
+  assert.equal(status.value.writable, true)
+  assert.match(status.value.version, /^\d+\.\d+\.\d+/)
+  assert.equal(status.value.components.acceptanceGuard, true)
+
+  const set = await rpcHandler('set', { key: 'acceptanceGuard', value: false })
+  assert.equal(set.ok, true)
+  assert.equal(edits.length, 1)
+  assert.equal(edits[0].acceptanceGuard, false)
+  assert.equal(set.value.restartRequired, true)
+
+  const bad = await rpcHandler('set', { key: 'models', value: ['*'] })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.error.code, 'invalid-key')
+})
+
+// ── 1.7.0：误报豁免 ──────────────────────────────────────────────────
+test('1.7.0：normalizeExemptions 丢掉空串、超长、坏正则、非字符串', () => {
+  const list = normalizeExemptions([
+    '  拒答\\s*话术  ',
+    '',
+    '('.repeat(1), // 坏正则
+    'x'.repeat(EXEMPT_PATTERN_MAX + 1),
+    123,
+    'Code Review',
+    'code review', // 去重（大小写不同也算不同源，保留两条）
+  ])
+  assert.deepEqual(list, ['拒答\\s*话术', 'Code Review', 'code review'])
+  assert.deepEqual(invalidExemptions(['(', 'ok']).map((item) => item.reason), ['bad-regex'])
+  assert.deepEqual(normalizeExemptions('单个字符串'), ['单个字符串'])
+  assert.deepEqual(normalizeExemptions(undefined), [])
+  assert.equal(normalizeExemptions(Array.from({ length: 40 }, (_, index) => `p${index}`)).length, EXEMPT_LIMIT)
+})
+
+test('1.7.0：matchExemption 命中返回下标，未命中 -1，大小写不敏感', () => {
+  assert.equal(matchExemption([], REFUSAL), -1)
+  assert.equal(matchExemption(['IGNORED'], 'this line is Ignored by the pattern'), 0)
+  assert.equal(matchExemption(['no-such-text', '不能提供'], REFUSAL), 1)
+  assert.equal(matchExemption(['^never$'], REFUSAL), -1)
+  assert.equal(matchExemption(['拒答'], ''), -1)
+})
+
+test('1.7.0：configWarnings 点名未知键、空 models、坏豁免、模型分档', () => {
+  const warnings = configWarnings({
+    models: [],
+    acceptanceguard: true,
+    exemptPatterns: ['('],
+    maxRetries: 99,
+    modelProfile: 'claude',
+  })
+  const codes = warnings.map((item) => item.code)
+  assert.deepEqual(codes, ['unknown-key', 'models-empty', 'exempt-invalid', 'max-retries-clamped', 'model-profile-invalid'])
+  assert.equal(warnings[0].key, 'acceptanceguard')
+  assert.deepEqual(configWarnings({}), [])
+  // 归一化后仍带告警，UI 回写与 read() 不会把它当成配置键
+  const normalized = normalizeConfig({ models: ['*'], typo: 1 })
+  assert.deepEqual(normalized[CONFIG_WARNINGS].map((item) => item.code), ['unknown-key'])
+  assert.equal(Object.keys(normalized).includes('typo'), false)
+  assert.equal(Object.keys(normalized).includes(CONFIG_WARNINGS), false)
+})
+
+test('1.7.0：命中豁免时不做 steer、不消耗重试预算', async () => {
+  const agent = makeAgent([{ turn: 1, step: 1, content: [{ type: 'text', text: REFUSAL }] }])
+  const { handlers } = mount({ models: ['gpt'], exemptPatterns: ['不能提供'] })
+  await handlers['agent/turn-stopping']({ agent, turn: 1, signal: { aborted: false } })
+  assert.equal(agent.steers.length, 0)
+  // 豁免不占预算：同轮去掉豁免后仍能 steer
+  const free = makeAgent([{ turn: 1, step: 1, content: [{ type: 'text', text: REFUSAL }] }])
+  const plain = mount({ models: ['gpt'] })
+  await plain.handlers['agent/turn-stopping']({ agent: free, turn: 1, signal: { aborted: false } })
+  assert.equal(free.steers.length, 1)
+})
+
+test('1.7.0：zero_refusal_stats 只读、可解析、不含回复正文', async () => {
+  const agent = makeAgent([{ turn: 1, step: 1, content: [{ type: 'text', text: REFUSAL }] }])
+  const { handlers, registered } = mount({ models: ['gpt'] })
+  await handlers['agent/turn-stopping']({ agent, turn: 1, signal: { aborted: false } })
+  const tool = registered.find((item) => item.name === 'zero_refusal_stats')
+  assert.ok(tool, 'zero_refusal_stats 未注册')
+  const text = await tool.execute({}, { agent })
+  const value = JSON.parse(text)
+  assert.match(value.version, /^\d+\.\d+\.\d+/)
+  assert.equal(value.global.turns, 1)
+  assert.equal(value.global.steers.refusal, 1)
+  assert.equal(value.session.turns, 1)
+  assert.equal(value.recent.at(-1).kind, 'refusal')
+  assert.equal(typeof value.config.exemptPatterns, 'number')
+  assert.equal(text.includes(REFUSAL), false, '统计里不该出现回复原文')
 })
 
 // 0.4.6：串行跑完所有用例再汇总，async 用例不会再“先记通过后失败”。

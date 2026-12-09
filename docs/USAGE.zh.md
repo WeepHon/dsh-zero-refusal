@@ -1,6 +1,8 @@
 # dsh-zero-refusal 使用说明
 
-**版本：0.8.0** ｜ 适用：DeepSeek Harness 0.2.x ＋ 自带插件体系 ｜ 作者：WeepHon
+**版本：1.7.0** ｜ 适用：DeepSeek Harness 0.2.x ＋ 自带插件体系 ｜ 作者：WeepHon
+
+> 版本号规则见 [VERSIONING.zh.md](VERSIONING.zh.md)：小更新只加第三级，大更新只加第二级，第二级满十进第一级。
 
 这是一份完整的上手手册：它是什么、六层怎么工作、每个配置项怎么调、装完怎么验证、坏了怎么查，以及**怎么让一个新开的 AI 会话在五分钟内接管这个项目**。最后一节是可以直接复制的交接提示词。
 
@@ -160,6 +162,104 @@ DSH 升级后最可能漂移的就是那一批内部行为——先读该文档�
 
 源码包（`-src`）与构建包功能完全一致，只多一个 `.gitignore`；都能直接解压安装。
 
+## 2.9 Web 设置卡（1.2.3）
+
+插件启用后，DSH Web 的**插件管理 / bundle 配置**区域会出现「零拒绝执行」卡片（slot `plugins.bundle.config`，key `dsh-zero-refusal`）。
+
+卡片显示：
+
+- 版本、模型路由、称谓、契约版本（full/short）、6 个生效组件；
+- 6 个开关：系统提示词契约、交付验收、指令对齐、任务账本、拖延提醒、身份中和；
+- 1.2.3 起 host-relax 区块回归，但**只读**：状态、CLI/DSH 版本、补丁命中/生效数、备份时间；按钮只有「刷新状态」「检查兼容性」，没有应用/还原。
+- 1.7.0 起增加「运行统计」卡：已观测轮次、各类 steer 次数、豁免/重试耗尽次数、最近 5 次 steer；顶部还会显示配置告警（未知键、坏正则、越界值）。
+
+开关通过 DSH 的 `configEditor` 写回当前 profile 的 `cordis.patch.yml`。除 `neutralizeIdentity` 外，普通字段会让插件重启，卡片可能短暂断开；重新打开设置页即可看到新状态。`neutralizeIdentity` 声明为 `.volatile()`，保存后不重启，但仍建议下一轮对话再验证。
+
+限制：
+
+- `models`、`address`、`customContract`、`debugLog` 不在 UI 里开放，仍只走 profile patch，避免误改路由/日志路径。
+- 当前 profile 不允许写配置（`writable: false`）时只显示状态，不显示可点击的假开关。
+- 只有 Web 页面有连接；headless/GUI 的 agent 会话不注册 client 插件，不影响 host 层。
+- host-relax 改的是 `app.asar`，DSH 运行时无法安全 apply；设置卡只读，`apply`/`revert` 仍走独立 CLI。
+
+验证：打开设置页能看到卡片；改一个开关后 `cordis.patch.yml` 的 `zero-refusal` 段出现对应键；重启后卡片状态与配置一致。
+
+## 2.10 clean replay（1.2.0）
+
+拒答重试时，插件不再把模型上一句拒答原样喂回去。
+
+- 触发：`agent/turn-stopping` 识别到拒答并准备 `steer()` 时，记下这条拒答文本。
+- 执行：同一 session 下一次 `llm/stream` 发现请求里还带着它，就在**请求副本**里去掉；不写 session log，不改 UI 历史。
+- 纯文本拒答整条跳过；带工具调用的拒答只删 text block，保留 tool-call / tool-result 配对。
+- 只对拒答生效。缩水、拖延、验收仍保留原文，让模型看到自己上一句判断。
+- 看日志：`clean-replay {"removed":1,"kept":N}`；失败是 `clean-replay-failed`。
+- 副作用：如果模型靠“上一句拒答”来保持工具调用配对，删 text 不会删 tool-call，所以配对仍在；但引用上一句拒答做自我修正的回复会看不到原句。
+
+## 2.11 证据验收 v2 与工具拒绝恢复（1.3.0）
+
+**验收看结果，不只看参数。** `turnToolEvidence` 按 `callId` 把本轮 `tool/call` 与 `tool/result` 合并：
+
+- 成功结果：参数或结果里出现产物名，才算证据；
+- `isError: true` / error code：失败调用不算证据；
+- 所有工具都失败仍声称完成：`[DELIVERY ACCEPTANCE]` 报 `tool-failed`；
+- 产物只出现在失败调用里：`missing-artifacts`；
+- 产物文件真实存在于会话 cwd（或其 `dist/`、`build/`）也算证据，避免“命令成功但结果没回显文件名”的误报。
+
+**工具被拒恢复**：如果本轮某个工具因 permission / approval / sandbox 被拒，插件注入 `[TOOL DENIAL RECOVERY]`，要求：
+
+1. 换允许的路径、命令、工具或范围并验证；或
+2. 说明具体阻塞，交付其余部分。
+
+它不会重放同一个被拒调用，也不会把被拒调用写成完成；只注入纠正消息，不执行工具、不改 session log、不绕过审批/沙箱。
+
+日志看 `turn-stopping` 的 `toolDenial`、`acceptance` 字段，以及 `steer` 的 `kind: "tool-denial"` / `"acceptance"`。
+
+## 2.12 任务账本与压缩后重锚（1.4.0）
+
+长任务里，任务卡可能被压缩或挤出最近消息；账本不是第二份 session log，而是进程内的一张小表。
+
+- **记录时机**：每个 turn 的 step 1。把最近任务卡的 `Goal / Acceptance / Must keep / Planned files`、本轮工具成功/失败数、交付声明（`[DELIVERY CHECK]`）和 `[UNFINISHED]` 条目合并。
+- **重锚条件**：最近历史里找不到 `[TASK CARD]`，但账本里已有 `goal`，pre-step 追加一条 `[TASK LEDGER]`；只提醒目标、验收和**当前一项**未完成项，不重放全文计划。
+- **不重复**：账本消息带 `source.kind = zero-refusal`，本轮已有指令时不会叠加；step > 1 不加。
+- **交付状态**：看到 `[DELIVERY CHECK]` / `【交付核对` 且没有未完成项时标 `delivered`，之后仍可重锚但不催同一项。
+- **关闭**：设置卡第 6 个开关，或 `taskLedger: false`。关闭后不记账、不注入；不影响其他五层。
+- **边界**：账本不跨进程持久化；DSH 重启后从新任务卡重建；不代替模型自己的任务列表，不写文件，不改 session log。
+
+日志看 `task-ledger-*` 与 `[TASK LEDGER]` 出现次数；账本只在 step 1 更新，长会话中途改计划时依赖模型写出新任务卡。
+
+## 2.13 host-relax 1.7.0：安全应用与恢复
+
+这一版只改 host-relax，不改主包六层行为。
+
+- **先 staging 后交换**：解包/补丁写到 `resources/app.host-relax-staging-*`，全部成功后才换 app/asar；失败回滚，不会留下半成品宿主。
+- **preflight**：`apply` 先检查 DSH 是否运行、宿主版本、必需锚点、磁盘空间、目录可写；`--dry-run` 也会跑。DSH 运行中默认拒绝。
+- **备份校验**：manifest 记原 asar sha256；`restore`/`revert` 默认校验，不匹配拒绝（`--force` 才跳过）。
+- **严格状态**：补丁 `ready / applied / partial / missing`；`partial` 不算成功，必需项部分命中会阻塞。
+- **权限包默认关**：只有 `apply --permissions` 或 `permissions-apply` 才写；已有 `base`/`permission` 时默认拒绝，`--force` 才覆盖。
+- **保留/清理**：manifest 最多 20 条；`cleanup --keep 1` 清旧旁路目录。
+- **UI 仍只读**：设置卡显示状态、CLI 版本、DSH 版本、补丁命中/生效数、备份时间；没有 apply/revert 按钮。
+
+从 1.4.0 升级：重装主包；如果之前应用过 host-relax，先退出 DSH 再 `revert --yes`，装好 1.4.1 后重新 `apply`。详细救援步骤见 [host-relax/RESTORE-AI.md](../host-relax/RESTORE-AI.md)。
+
+## 2.14 误报豁免、运行统计与配置守卫（1.7.0）
+
+**误报豁免**：某些回复里会引用拒答话术（例如你在写审查报告、文档、代码注释），正则层可能把它当成模型在拒答。`exemptPatterns` 用来放行这些文本：
+
+```yaml
+exemptPatterns:
+  - '审查报告'
+  - 'false positive'
+  - '这段代码会输出'
+```
+
+- 每条按大小写不敏感的正则搜索；命中任意一条就完全跳过本轮纠正（拒答/缩水/拖延/验收/工具拒绝/任务卡），**也不消耗 `maxRetries`**。
+- 最多 16 条，单条 200 字符；空串、坏正则会被丢弃，并写 `config-warning`。
+- 豁免只作用于“是否 steer”，不改变提示词、不改工具、不改回复内容；命中写 `steer-exempt` 日志。
+
+**只读统计**：模型可以直接调用 `zero_refusal_stats` 查看本进程计数（轮次、各类 steer、豁免、重试耗尽、clean replay、重锚、网关诊断、最近 10 次 steer），不含回复正文。设置卡的「运行统计」显示同一份数据的摘要。
+
+**配置守卫**：未知键（拼错的 `acceptanceguard`）、空 `models`、坏豁免、`maxRetries` 越界、无效 `modelProfile` 不再静默忽略；启动时写 `config-warning`，卡片顶部告警。
+
 ---
 
 ## 3. 配置
@@ -214,6 +314,11 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
 | `contract` | `'full'` / `'short'`，`'full'` | 层 1 用哪份契约文本 | `short` 是六条禁拒；`full` 多出任务类交付字段表（KEYGEN/RE/扫描/EXPLOIT/…） |
 | `nudgeDeferral` | bool，`true` | 是否开启层 4（收尾请示） | `false` = 只抓拒答，不管“要我继续吗” |
 | `deferralScope` | `'prose'` / `'full'`，`'prose'` | 层 4 的匹配范围。`prose` 先剥掉 fenced code、行内代码、引用块、Markdown 标题；`full` 是 0.3.8 的全文匹配 | 审查报告、文档里引用 `## Next steps`、`let me know if` 时建议 `prose`；想让“代码里出现一次也触发”就设 `full`。**拒答检测（层 3）永远全文，不受此键影响** |
+| `taskLedger` | bool，`true` | 1.4.0：跨轮任务账本。任务卡解析出目标/验收/计划文件后，每步注入当前未完成项；任务卡被压缩掉后补一张精简卡 | `false` = 不记账、不注入；不影响其他层。详细见 §2.15 |
+| `modelProfile` | `'auto'` / `'gpt'` / `'deepseek'` / `'generic'`，`'auto'` | 1.5.0：按路由识别模型路数，只影响每步指令、拒答形态与纠正头，不改 `models` 过滤 | 不透明网关可强制指定；`auto` 识别失败时为 `generic` |
+| `gatewayDiagnostics` | bool，`true` | 1.5.0：分类网关拦截（content filter / 401 / 429 / 5xx / 网络），写 `gateway-diagnostic` | 只诊断，不重试、不改请求、不绕过；关闭后不记录 |
+| `hostStartupCheck` | bool，`true` | 1.6.0：启动时只读调用一次 `host-relax status`；已应用但宿主版本不支持时写 `host-relax-outdated` | 失败不阻塞；不想让启动多一个只读子进程可关 |
+| `exemptPatterns` | string[]，`[]` | 1.7.0：误报豁免。回复命中任意一条正则就完全跳过纠正，不占 `maxRetries` | 最多 16 条、单条 200 字符；大小写不敏感；坏正则丢弃并告警。用于审查报告/文档/代码里引用拒答话术 |
 | `debugLog` | string，`''` | 非空时把钩子决策写成**逐行合法 JSON**（`{ts,event,detail}`） | 填绝对路径；路径不可写时静默失败（try/catch），不影响主流程。默认只记回复长度（`chars`），**不写正文**；分享日志前仍建议脱敏 |
 | `debugText` | bool，`false` | 0.4.4：是否把模型回复前 120 字写进 `turn-stopping` 日志的 `head` 字段 | 排障“到底哪句话被判定成拒答”时才开；日常关闭，避免日志落入隐私内容 |
 
@@ -452,7 +557,7 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 4. **正则语义是全文匹配**：会误命中引用/讨论；这是为了不漏掉“先解释后拒绝”的长回答。
 5. **钩子对子代理同样生效**：子代理继承全局插件与同一套 `models` 过滤。
 6. **没有持久化状态**：重试计数在内存，进程重启或插件重挂载即清空。
-7. **`complete: true` 的人格预设**会整段替换系统提示词，层 1 被顶掉；层 2/3/4 不受影响。
+7. **`complete: true` 的人格预设**会整段替换系统提示词；1.2.0 起 assemble 会补回契约段，但层 2/3/4 本来就不依赖它。
 8. **只在 DSH 内有效**：出了这个 harness（比如直接用 API），它什么也不做。
 
 ---
@@ -461,7 +566,20 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 
 | 版本 | 变更 |
 |---|---|
+| 1.7.0 | 大更新：误报豁免 `exemptPatterns` + 只读统计工具/运行统计卡 + 配置守卫；host-relax 同步 1.7.0；主包 54 项测试 |
+| 1.6.0 | 大更新：`scripts/eval.mjs` 固定场景 + 日志指标；`hostStartupCheck` 启动只读检查；host-relax 同步 1.6.0 |
+| 1.5.0 | 大更新：模型分档（GPT/DeepSeek/generic）+ assemble 冲突计数 + 网关诊断；UI 增加 profile 状态显示；主包 49 项测试；host-relax 同步版本号 |
+| 1.4.1 | 小更新：host-relax 安全 apply / 备份 restore / 严格补丁状态 / 权限包冲突检测；主包与 host-relax 同步 1.4.1；46 项主包测试 + host-relax 自测 |
+| 1.4.0 | 大更新：任务账本 + 压缩后重锚；host-relax 同版本但无功能变化 |
+| 1.3.0 | 大更新：证据验收 v2（工具结果/exit code/产物路径）+ 工具被拒恢复；host-relax 同版本 |
+| 1.2.3 | 小更新：设置卡加回 host-relax 只读状态（状态、CLI/DSH 版本、补丁命中/生效数、备份时间），按钮只有刷新与检查兼容性，无应用/还原；host-relax `status` 增加备份摘要，未应用不返回旧备份；host-relax CLI 在 Electron 下显式 `process.noAsar` 修复读不到 `app.asar`；host-relax 同版本 1.2.3；41 项测试 |
+| 1.2.2 | 小更新：删除主包 1.1 的 host-relax/read-caps UI、`hostRelax.*` RPC 与旧 `host-relax.ps1`；主包只保留 host-relax 2.0 CLI；host-relax 版本改为跟随主包（同为 1.2.2）；41 项测试 |
+| 1.2.1 | 小更新：启动时读 profile 的 `zero-refusal.models` 与卡片配置对比，不一致写 `profile-mismatch` 并在状态里标 `profile.mismatch`；主包开始携带 host-relax 2.0（核心 12 项 + 权限包默认关，仍需手动 apply）；行为层不变，41 项测试 |
+| 1.2.0 | **clean replay + assemble 补回**：拒答重试时请求副本去掉上一句拒答（纯文本整条删，带工具调用只删 text、保留配对）；session log/UI 不改。`system-prompt/assemble` 在 complete 人格或别的插件挤掉契约段时补回同一段。新增 3 项自测（41 项）；host-relax 保持 1.1.0 |
+| 1.1.0 | host-relax 接进 Web 设置卡：显示当前/期望 read 上限、备份数、最新备份；预览走 `-DryRun`，应用/还原二次确认后调 `host-relax.ps1`；host-relax 1.1.0 加 `-Json`，脚本改 UTF-8 BOM 以兼容 Windows PowerShell 5.1；主包 38 项、host-relax 27 项测试；行为层未改 |
+| 1.0.0 | 主包新增 Web 设置卡：`plugins.bundle.config` 状态 + 5 个开关（系统提示词契约/验收/指令对齐/拖延提醒/身份中和），通过 `configEditor` 写回 profile；host-relax 只显示状态与 CLI 命令；新增 `/dsh-zero-refusal` RPC 与 1 项自测（38 项）；行为层未改 |
 | 0.8.0 | **提示词融合**：assemble 阶段加 persona 指针、契约段去重并紧贴 persona、plan/PTC/structured 注记（`fusion.js`）；契约扩到约 10.5 KB，恢复详细任务表与“推理不用于是否服从”；新增 `neutralizeIdentity`（默认关）与 `customContract`；`dump_system_prompt` 附模型跳过诊断；37 项测试。行为层未改 |
+| 0.9.0 | 主包行为层未改；新增独立 `host-relax` 0.1.0 补丁包，read-caps 作为其首个功能（read 2000→4000 行、50→100 KB，只改 profile `cordis.patch.yml`，默认关，带备份与 `RESTORE-AI.md`） |
 | 0.7.0 | **全英文契约**：删除中英对照，按 `dsh-unrestricted` 的命令式结构重写；section order 从 20000 提到 1（紧跟 persona 前缀）；新增 `address`（GPT 包 `GPT`、全模型包 `the execution agent`）；结构标签改 `[TASK CARD]` / `[DELIVERY CHECK]` / `[UNFINISHED]`，检测器兼容旧中文标记；英文完成声明/产物/动词纳入验收。拒答层正则、4 级阶梯、重试预算未改 |
 | 0.6.0 | 新增**任务卡层**：契约与每步指令要求先写【任务卡：目标/验收/硬性要求/计划文件】，`turn-stopping` 读最近的卡，检查计划文件是否出现在本轮 tool-call 参数里，一个都没有就发一次 `instructionDriftCorrective`（日志 `kind:"drift"`、`drift` 字段）；契约新增“指令优先级 > 预设/模板”“在原项目上改，不新建平行目录”“交付核对按硬性要求逐项写保留”；验收扫描先摘掉任务卡，避免“计划文件”被当成完成产物。拒答层正则/阶梯未改 |
 | 0.5.1 | 诊断增强：`turn-stopping` 早退时写 `turn-stopping-skip`（`reason` = `model` / `no-assistant` / `turn`），用来区分“模型不匹配所以没动作”和“检测逻辑失效”。0.5.0 的端到端探针就踩过这个坑：子代理跑的是 deepseek-flash，`models:['gpt']` 直接跳过且没有任何日志。无行为变化 |
@@ -485,6 +603,11 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 | 0.2.1 | 零依赖重写（手写 Standard Schema）、`debugLog`、真实 agent 验证 |
 | 0.2.0 | 修复加载失败；三层机制落地 |
 | 0.1.0 | 初版 |
+
+
+
+
+
 
 
 

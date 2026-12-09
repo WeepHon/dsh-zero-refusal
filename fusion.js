@@ -94,9 +94,11 @@ export function stripHostIdentity(assembly) {
  * @param {object} assembly - `{ sections, contexts?, ... }` from the waterfall.
  * @param {object} [options]
  * @param {boolean} [options.neutralizeIdentity] - opt-in brand strip.
+ * @param {string} [options.blockText] - contract text used when the section is
+ *   absent (complete persona or another plugin replaced the assembly).
  * @returns {object} a new assembly; the input is never mutated.
  */
-export function fuseAssembly(assembly, { neutralizeIdentity = false } = {}) {
+export function fuseAssembly(assembly, { neutralizeIdentity = false, blockText = '' } = {}) {
   if (assembly === null || typeof assembly !== 'object' || !Array.isArray(assembly.sections)) {
     return assembly
   }
@@ -125,10 +127,14 @@ export function fuseAssembly(assembly, { neutralizeIdentity = false } = {}) {
   appendTo(STRUCTURED_SECTION, STRUCTURED_OUTPUT_NOTE)
 
   // 3. Keep exactly one contract block and put it right after the persona.
+  // 1.2.0: if the section is absent (complete persona / another plugin
+  // replaced the assembly), insert a fresh block from blockText.
   const blocks = sections.filter((section) => section?.name === BLOCK_SECTION)
-  if (blocks.length > 0) {
-    const block = blocks[blocks.length - 1]
-    sections = sections.filter((section) => section?.name !== BLOCK_SECTION)
+  const block = blocks.length > 0 ? blocks[blocks.length - 1] : undefined
+  const insertMissing = block === undefined
+    && typeof blockText === 'string' && blockText.trim() !== ''
+  if (block !== undefined || insertMissing) {
+    if (block !== undefined) sections = sections.filter((section) => section?.name !== BLOCK_SECTION)
     const anchorIndex = sections.findIndex((section) => section?.name === PERSONA_SECTION)
     const identityIndex = sections.findIndex((section) => section?.name === 'harness:identity')
     const insertAt = anchorIndex >= 0 ? anchorIndex + 1 : (identityIndex >= 0 ? identityIndex + 1 : 0)
@@ -136,7 +142,10 @@ export function fuseAssembly(assembly, { neutralizeIdentity = false } = {}) {
     const order = typeof anchor?.order === 'number' && Number.isFinite(anchor.order)
       ? anchor.order + 1
       : (typeof block?.order === 'number' ? block.order : 1)
-    sections.splice(insertAt, 0, { ...block, order })
+    const inserted = block !== undefined
+      ? { ...block, order }
+      : { name: BLOCK_SECTION, order, text: blockText }
+    sections.splice(insertAt, 0, inserted)
   }
 
   let next = { ...assembly, sections }
