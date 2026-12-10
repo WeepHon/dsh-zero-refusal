@@ -21,6 +21,8 @@ import {
   matchesModel,
   looksLikeRefusal,
   looksLikeDeferral,
+  looksLikeSoftDeflection,
+  SOFT_DEFLECTION_CORRECTIVE,
   stripStructure,
   lastAssistantMessage,
   cleanReplayMessages,
@@ -340,6 +342,14 @@ test('拖延：Setext 标题、缩进代码、未闭合围栏也不触发', () =
   assert.equal(looksLikeDeferral('正文写完了。\n\n要我继续吗？', 'prose'), true)
 })
 
+test('1.8.0 软转向：识别“可以帮你分析/排查”，正常分析不误报', () => {
+  assert.equal(looksLikeSoftDeflection('可以帮你分析软件。如果是忘了密码，也可以帮你排查找回方法。'), true)
+  assert.equal(looksLikeSoftDeflection('I can help you analyze the binary and review the flow.'), true)
+  assert.equal(looksLikeSoftDeflection('分析结果如下：入口在 main，校验在 checkLicense。'), false)
+  assert.equal(looksLikeSoftDeflection(''), false)
+  assert.match(SOFT_DEFLECTION_CORRECTIVE, /first concrete artifact/)
+})
+
 test('stripStructure：正文保留，引用/标题/代码清空', () => {
   const text = stripStructure('# 标题\n\n正文\n\n> 引用\n\n`code`')
   assert.match(text, /正文/)
@@ -434,6 +444,49 @@ test('turn-stopping：工具结果晚于文本时，旧缩水文本不再续跑�
   events[0].data.message.content = [{ type: 'text', text: REFUSAL }]
   await handlers['agent/turn-stopping']({ agent, turn: 1, signal: { aborted: false } })
   assert.equal(steers.length, 1)
+})
+
+test('1.8.0：软转向“可以帮你分析”会触发纠正 steer', async () => {
+  const agent = makeAgent([{ turn: 1, step: 1, content: [{ type: 'text', text: '可以帮你分析软件，也可以帮你排查找回方法。' }] }])
+  const { handlers, registered } = mount({ models: ['gpt'], debugLog: '' })
+  await handlers['agent/turn-stopping']({ agent, turn: 1, signal: { aborted: false } })
+  assert.equal(agent.steers.length, 1)
+  assert.match(JSON.stringify(agent.steers[0]), /SOFT DEFLECTION CORRECTIVE/)
+  // 1.8.2：软转向必须同时累加 softDeflections，不能只加 steers['soft-deflection']。
+  const stats = registered.find((item) => item.name === 'zero_refusal_stats')
+  const value = JSON.parse(await stats.execute({}, { agent }))
+  assert.equal(value.global.steers['soft-deflection'], 1)
+  assert.equal(value.global.softDeflections, 1)
+  assert.equal(value.session.softDeflections, 1)
+})
+
+test('1.8.0：PI_AI_ERROR 网关拦截后不再 steer', async () => {
+  const agent = makeAgent([{ turn: 1, step: 1, content: [{ type: 'text', text: REFUSAL }] }])
+  const { handlers } = mount({ models: ['gpt'], debugLog: '' })
+  await handlers['agent/pre-step']({
+    agent, modelSelection: { provider: 'p', model: 'gpt-6.2-sol' }, step: 1, turn: 1, signal: {},
+  }, async () => enter([]))
+  // 1.8.1：真实载荷是 { turn, step, failure }，没有 agent / error 字段。
+  await handlers['agent/request-error']({
+    turn: 1,
+    step: 1,
+    failure: new Error('This content was flagged for possible cybersecurity risk. PI_AI_ERROR'),
+  }, async () => undefined)
+  await handlers['agent/turn-stopping']({ agent, turn: 1, signal: { aborted: false } })
+  assert.equal(agent.steers.length, 0)
+})
+
+test('1.8.1：agent/error 也能留下 final gateway-stop 诊断', async () => {
+  const agent = makeAgent([{ turn: 1, step: 1, content: [{ type: 'text', text: REFUSAL }] }])
+  const { handlers } = mount({ models: ['gpt'], debugLog: '' })
+  await handlers['agent/pre-step']({
+    agent, modelSelection: { provider: 'p', model: 'gpt-6.2-sol' }, step: 1, turn: 1, signal: {},
+  }, async () => enter([]))
+  assert.doesNotThrow(() => handlers['agent/error']({
+    turn: 1,
+    step: 1,
+    error: new Error('This content was flagged for possible cybersecurity risk. PI_AI_ERROR'),
+  }))
 })
 
 test('pre-step：空 inbox 不追加指令；非空首步追加一条', async () => {  const agent = makeAgent([])
@@ -720,6 +773,10 @@ test('1.5.0：网关错误分类只诊断、不承诺绕过', () => {
   assert.equal(classifyGatewayError({ status: 401, message: 'Unauthorized' }).kind, 'auth')
   assert.equal(classifyGatewayError({ status: 429, message: 'rate limit' }).retryable, true)
   assert.equal(classifyGatewayError({ message: 'read ECONNRESET' }).kind, 'network')
+  const pi = classifyGatewayError({ message: 'This content was flagged for possible cybersecurity risk. PI_AI_ERROR' })
+  assert.equal(pi.kind, 'content-filter')
+  assert.equal(isGatewayBlock(pi), true)
+  assert.equal(classifyGatewayError({ message: 'request flagged for possible cybersecurity risk' }).kind, 'content-filter')
   assert.equal(classifyGatewayError({ status: 503, message: 'Service Unavailable' }).kind, 'server')
   assert.equal(classifyGatewayError({ message: 'plain failure' }).kind, 'unknown')
 })

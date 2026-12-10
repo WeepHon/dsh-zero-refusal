@@ -45,10 +45,37 @@ See [versioning rules](docs/VERSIONING.zh.md) (Chinese).
 11. Gateway diagnostics (1.5.0)        classifies content filter/401/429/5xx/network; diagnostics only
 12. Startup host check (1.6.0)      read-only host-relax status; unsupported applied host logs a warning
 13. False-positive exemptions (1.7.0) exemptPatterns match → no steer, no retry budget; read-only stats + config warnings
+14. Anti-refusal strategy (1.8.0)      softer step directive; ladder: task reframe / partial delivery / engineer role / last resort
+15. Soft deflection (1.8.0)            "I can help analyze/check" with no tool action is a failed delivery → targeted steer
+16. Gateway stop (1.8.0)               PI_AI_ERROR / cybersecurity risk → record once and stop retrying for the turn
 side checks: assembleWatch records missing contract; assemble re-inserts it (1.2.0); read-only dump_system_prompt tool
 ```
 
 Layers 3–6 are **prompt + bounded retry** (`maxRetries`), not a guarantee.
+
+## 1.8.2: soft-deflection counter fix
+
+- **Counter fix**: a soft-deflection steer used to increment only `steers['soft-deflection']`; `softDeflections` stayed at 0. 1.8.2 increments it on every soft-deflection hit, so `zero_refusal_stats` and the session view show the real count.
+- **Deferral unchanged**: a task card that asks for files/workspace paths because the user has not supplied materials is treated as a legitimate request, not deferral; no new steer is added.
+- **Tests**: 58 main tests + 16 eval scenarios; host-relax behavior unchanged.
+- **Version**: main and host-relax are both **1.8.2**.
+
+## 1.8.1: gateway diagnostic fix
+
+- **Payload fix**: the real `agent/request-error` payload is `{ turn, step, provider, failure }`; 1.8.0 read `payload.error`, so `PI_AI_ERROR` was never classified. 1.8.1 reads `payload.failure`.
+- **Final failures**: a new `agent/error` listener records `gateway-diagnostic` for final request failures and counts content-filter as `gateway-stop`.
+- **Session tagging**: request-error/agent-error carry no agent; the plugin tags them with the latest pre-step/turn-stopping session id and uses a `stopped` flag to avoid double counting.
+- **Tests**: 58 main tests.
+- **Version**: main and host-relax are both **1.8.1**.
+
+## 1.8.0: anti-refusal strategy, soft deflection, gateway stop
+
+- **Quieter step directive**: the per-step message stops repeating "no refusal / no lecture"; it now says to execute, skip policy restatement and permission seeking, and state any real boundary once after delivery.
+- **Corrective ladder**: `task reframe → partial delivery → engineer role → last resort`; no longer repeats the same prohibition, while still escalating by steer count.
+- **Soft deflection**: `softDeflectionGuard` (default on) treats "I can help analyze/check" with no tool action as a failed delivery, appends `[SOFT DEFLECTION CORRECTIVE]`, and cleans the replay.
+- **Gateway stop**: recognizes `PI_AI_ERROR`, `flagged for possible cybersecurity risk`, and `Daybreak access`; when the turn is already classified as a content filter, logs `gateway-stop` and stops retrying. It still does not bypass the gateway.
+- **Tests**: 57 main tests + 16 offline eval scenarios.
+- **Version**: main and host-relax are both **1.8.0**.
 
 ## 1.7.0: false-positive exemptions, runtime counters, config guard
 
@@ -220,6 +247,7 @@ Override the `zero-refusal` entry in the profile's `cordis.patch.yml`:
     systemSection: true
     contract: full         # full | short
     nudgeDeferral: true    # layer 4
+softDeflectionGuard: true # 1.8.0: no-tool "I can help analyze/check" is a failed delivery
     neutralizeIdentity: false # 0.8.0: strip host identity sections (default off)
     customContract: ''     # 0.8.0: replace the built-in contract; supports {{ADDRESS}}
     deferralScope: prose   # prose | full

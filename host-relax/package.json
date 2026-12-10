@@ -1,6 +1,6 @@
 {
   "name": "dsh-zero-refusal-host-relax",
-  "version": "1.7.0",
+  "version": "1.8.2",
   "private": true,
   "description": "host-relax：核心宿主补丁（app.asar 解包/备份/回滚）+ 可选的权限包（默认关）；版本跟随主包。",
   "type": "module",

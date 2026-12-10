@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { openAsar, closeAsar, walkAsar, readAsarFile, extractAsar } from './asar.js'
 import { CORE_PATCHES } from './patches.js'
 
-const TOOL_VERSION = '1.7.0'
+const TOOL_VERSION = '1.8.2'
 const SUPPORTED_HOSTS = ['0.2.2-rc.5']
 const BACKUP_DIR = path.join(os.homedir(), '.dsh', 'backups', 'zero-refusal-host-relax', 'host-patches')
 const MIN_FREE_BYTES = 768 * 1024 * 1024

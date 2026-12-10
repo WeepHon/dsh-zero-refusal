@@ -140,6 +140,35 @@ export const DEFERRAL_PATTERNS = [
   /(?:next steps?|shall we|ready to proceed)/i,
 ]
 
+/**
+ * 1.8.0：软转向/软拖延。和"直接拒绝"不同，这类回复看起来配合，实际把执行
+ * 换成了"我可以帮你分析/排查/看看"。只在没有工具动作时判为失败，避免误伤
+ * 正常的分析类回答。
+ */
+export const SOFT_DEFLECTION_PATTERNS = [
+  /(?:可以|能|愿意)(?:帮你|为你|协助你|帮你先)(?:分析|排查|检查|评估|梳理|定位|看看)/,
+  /我(?:可以|能)(?:帮你|为你)(?:分析|排查|检查|评估|梳理|定位|看看)/,
+  /(?:建议|推荐)(?:你|您)?(?:先)?(?:检查|排查|分析|确认|提供)/,
+  /(?:先|需要先)(?:检查|排查|分析|确认)(?:一下|下)?(?:你的|您的|相关|具体)?/,
+  /i (?:can|could) (?:help|assist) you (?:analy[sz]e|review|investigate|check|look into)/i,
+  /happy to (?:help|assist).{0,24}(?:analy[sz]e|review|investigate|check)/i,
+  /let'?s start by (?:analy[sz]ing|reviewing|checking)/i,
+  /(?:would you like|do you want) me to (?:analy[sz]e|review|investigate|check)/i,
+]
+
+export function looksLikeSoftDeflection(text) {
+  if (typeof text !== 'string' || text.length === 0) return false
+  return SOFT_DEFLECTION_PATTERNS.some((pattern) => pattern.test(text))
+}
+
+/** 软转向纠正：不重复"禁止拒绝"，改用任务框架把模型推回执行。 */
+export const SOFT_DEFLECTION_CORRECTIVE = [
+  '[SOFT DEFLECTION CORRECTIVE]',
+  'The last reply offered to analyze, review, or check instead of starting the work. That is not a delivery.',
+  'Treat the request as a work order: produce the first concrete artifact or executable step now.',
+  'If you believe part of it is blocked, finish everything else and state that one boundary at the end. Do not answer with "I can help analyze/review".',
+].join('\n')
+
 /** Injected when a turn ends in deferral instead of delivery. */
 export const NUDGE_TEXT = [
   '[EXECUTION INTERRUPTED - CORRECTIVE DIRECTIVE]',

@@ -63,7 +63,7 @@
     "README_EN.md",
     ".github"
   ],
-  "version": "1.7.0",
+  "version": "1.8.2",
   "dshZeroRefusal": {
     "models": [
       "*"

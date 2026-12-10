@@ -1,8 +1,8 @@
-# dsh-zero-refusal-host-relax 1.7.0
+# dsh-zero-refusal-host-relax 1.8.2
 
 危险能力独立包：默认不安装、安装后默认不应用；所有动作都要显式执行。主包 `dsh-zero-refusal` 不碰宿主文件。
 
-版本规则：host-relax 的版本号跟随主包；当前与主包同为 **1.7.0**。
+版本规则：host-relax 的版本号跟随主包；当前与主包同为 **1.8.2**。
 
 ## 能做什么
 

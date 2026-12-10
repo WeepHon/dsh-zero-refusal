@@ -1,6 +1,6 @@
-# 宿主补丁包 host-relax 1.7.0
+# 宿主补丁包 host-relax 1.8.2
 
-> 版本规则：host-relax 与主包同版本，当前主包 `1.7.0`，host-relax 也是 `1.7.0`。
+> 版本规则：host-relax 与主包同版本，当前主包 `1.8.2`，host-relax 也是 `1.8.2`。
 > host-relax 是独立包；主包只显示只读状态，不提供 apply/revert 按钮。改的是宿主 `app.asar`，不是 profile 的 read 上限。
 
 ## 能做什么
