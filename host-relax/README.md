@@ -1,8 +1,8 @@
-# dsh-zero-refusal-host-relax 1.8.2
+# dsh-zero-refusal-host-relax 1.8.4
 
 危险能力独立包：默认不安装、安装后默认不应用；所有动作都要显式执行。主包 `dsh-zero-refusal` 不碰宿主文件。
 
-版本规则：host-relax 的版本号跟随主包；当前与主包同为 **1.8.2**。
+版本规则：host-relax 的版本号跟随主包；当前与主包同为 **1.8.4**。
 
 ## 能做什么
 
@@ -84,7 +84,7 @@ $node = "C:\Users\<你>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\
 
 ## 回滚 / 救砖
 
-1. 先跑 `revert --yes`；正常会恢复原 `app.asar`。
+1. 先跑 `revert --yes`；正常会恢复原 `app.asar`。`revert` 会比对 manifest 的 `hostVersion` 与当前 DSH：不一致默认拒绝，避免旧备份覆盖新宿主；确认要回滚才加 `--allow-version-mismatch`。
 2. 如果 CLI 起不来：手动把 `resources\app.asar.host-relax.bak` 改回 `resources\app.asar`，并删除或改名 `resources\app`。
 3. 如果 DSH 打不开：把 `resources\app` 改名到别处，确认 `resources\app.asar` 存在；再启动。
 4. 权限块：从 profile 的 `cordis.patch.yml` 删除
@@ -96,10 +96,12 @@ $node = "C:\Users\<你>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\
 
 ## 注意
 
-- 宿主升级会覆盖 `app.asar`；升级后先 `revert` 或删除 `resources/app`，再重新 `check`/`apply`。
+- 宿主升级会覆盖 `app.asar`；升级前先 `revert`，升级后重新 `check`/`apply`。**不要**用旧 `app.asar.host-relax.bak` 去还原新版本 DSH；版本不一致时 CLI 会拒绝。
 - `apply` 会先做 staging；但交换阶段仍可能因为 DSH 未完全退出/权限不足失败，失败会回滚。
 - 权限包会把审批默认设为 never、沙箱默认设为 danger-full-access；这是高风险配置，只建议在隔离环境/测试账号使用。
 - 兼容性只对 `0.2.2-rc.5` 做过锚点验证；其他版本必须加 `--force` 才能继续，并自行承担锚点错位风险。
+
+
 
 
 

@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.8.4（2026-12-11）
+
+小更新：给 DSH 升级加兼容护栏；host-relax 同步版本号。
+
+- **兼容层**：新增 `compat.js`，用 `safeHook` 包装 `llm/stream`、`system-prompt/assemble`、`agent/pre-step`、`agent/request-error`、`agent/error`、`agent/turn-stopping`；钩子注册失败或处理器抛错只记 `compat-warning`，并尽量调用 `next()` 让链路继续。
+- **载荷兼容**：`normalizeErrorPayload` 统一 `failure` / `error` / `cause`，DSH 改字段时不再静默失效。
+- **状态卡**：新增 `compat` 警告行；host-relax 状态新增“备份版本与当前 DSH 不匹配”提示。
+- **host-relax 版本护栏**：`checkCore` 输出 `backupHostVersion` / `versionMismatch`，状态为 `applied-version-mismatch`；`revert` 发现 manifest.hostVersion 与当前 DSH 不一致时默认拒绝，避免用旧 `app.asar` 备份回滚新宿主；确认后可用 `--allow-version-mismatch`。
+- **兼容性测试**：新增 3 项 compat/版本护栏用例；主包 65 项 + 16 个评测场景。
+- **文档**：README/USAGE 增加“DSH 升级前后”流程；host-relax README 增加版本不匹配处理。
+- **版本**：主包与 host-relax 均为 **1.8.4**。
+
+## 1.8.3（2026-12-10）
+
+小更新：按审计报告 F-01～F-14 一次性修复；host-relax 同步版本号。
+
+- **安装完整性**：`install.ps1` payload 补齐 `client.js`、`fusion.js`、`profiles.js`、`gateway.js`、`host-relax`，缺任一必需文件即报错，避免“装完能开但功能半残”。
+- **证据验收**：工具调用只有 `tool/result` 成功后才算证据；失败、待结果分别归类，不再把刚发出的调用当成功。
+- **任务账本**：同一任务刷新任务卡保留交付状态，只有新目标才重置，避免每轮“已完成”被清零。
+- **验收解析**：任务卡的 Acceptance 同时支持换行和分号分隔，`tests pass; package builds` 不再丢项。
+- **评测指标**：只统计真正经过 `turn-stopping` 的轮次，新增 `skippedTurns`、`totalTurns`、`observedTurns`、`turnCoverage`、`invalidLines`；坏 JSONL 让 exit code 非 0。
+- **CLI 参数**：`--log` 缺值不再抛原生异常，统一 usage + exit 2。
+- **UI 并发**：状态/宿主检查的旧响应晚到不再覆盖新状态（序列号）。
+- **host-relax**：app-only 安装（有 `app/`、无 `app.asar`）也能备份、回滚；partial 补丁可补齐；启动检查识别 `applied-app-only`。
+- **构建校验**：zip 断言增加 `dsh.client`、host-relax `bin/lib`、相对 import 闭合、`install.ps1` payload；普通 Node 下不再尝试读 `app.asar` 内的 js-yaml。
+- **测试**：主包 61 项 + 16 个评测场景；host-relax 行为不变。
+- **版本**：主包与 host-relax 均为 **1.8.3**。
+
 ## 1.8.2（2026-12-10）
 
 小更新：修正软转向计数，不改变 deferral 语义。

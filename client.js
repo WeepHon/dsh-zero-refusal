@@ -76,6 +76,7 @@ window.__ModuleLoader__.load({
       hostSealed: '未解包（官方 asar）',
       hostExtracted: '已解包，未生效',
       hostAppliedState: '已应用（重启后生效）',
+      hostVersionMismatch: '备份版本与当前 DSH 不匹配，先重装 DSH，不要直接还原',
       hostStateUnknown: '未知',
       hostCheckOk: '锚点检查通过。',
       hostCheckWarn: '检查完成，有警告。',
@@ -146,6 +147,7 @@ window.__ModuleLoader__.load({
       hostSealed: 'Sealed (stock asar)',
       hostExtracted: 'Extracted, not applied',
       hostAppliedState: 'Applied (restart required)',
+      hostVersionMismatch: 'Backup version does not match this DSH; reinstall DSH instead of reverting',
       hostStateUnknown: 'Unknown',
       hostCheckOk: 'Anchor check passed.',
       hostCheckWarn: 'Check completed with warnings.',
@@ -169,6 +171,10 @@ window.__ModuleLoader__.load({
         hostBusy: false,
         hostChecked: false,
       }
+      // 1.8.3：并发刷新/保存只允许最新一次响应落地；旧响应晚到不能覆盖新状态。
+      let statusSeq = 0
+      let hostSeq = 0
+      let checkSeq = 0
       const listeners = new Set()
       const view = {
         getSnapshot: () => snapshot,
@@ -187,38 +193,51 @@ window.__ModuleLoader__.load({
         return result.value
       }
       async function refresh() {
+        const seq = ++statusSeq
         publish({ phase: snapshot.data === null ? 'loading' : 'ready', error: null })
         try {
           const data = await call('status', {})
+          if (seq !== statusSeq) return
           publish({ phase: 'ready', data, error: null, busy: false })
         } catch (error) {
+          if (seq !== statusSeq) return
           publish({ phase: 'error', error: messageOf(error), busy: false })
         }
       }
       async function refreshHost() {
+        const seq = ++hostSeq
         publish({ hostBusy: true, hostError: null })
         try {
           const data = await call('hostRelax.status', {})
+          if (seq !== hostSeq) return
           publish({ hostData: data, hostBusy: false, hostError: null })
         } catch (error) {
+          if (seq !== hostSeq) return
           publish({ hostBusy: false, hostError: messageOf(error) })
         }
       }
       async function checkHost() {
+        const seq = ++checkSeq
         publish({ hostBusy: true, hostError: null, hostChecked: false })
         try {
           const data = await call('hostRelax.check', {})
+          if (seq !== checkSeq) return
           publish({ hostData: data, hostBusy: false, hostError: null, hostChecked: true })
         } catch (error) {
+          if (seq !== checkSeq) return
           publish({ hostBusy: false, hostError: messageOf(error) })
         }
       }
       async function setField(key, value) {
+        // 保存开始就作废在途的 status 响应；保存自己的响应只有仍是最新一次保存才落地。
+        const seq = ++statusSeq
         publish({ busy: true, error: null, notice: null })
         try {
           const data = await call('set', { key, value })
+          if (seq !== statusSeq) return
           publish({ data, busy: false, notice: 'saved', restartRequired: data.restartRequired === true })
         } catch (error) {
+          if (seq !== statusSeq) return
           publish({ busy: false, error: messageOf(error) })
         }
       }
@@ -293,7 +312,8 @@ window.__ModuleLoader__.load({
     function hostStateLabel(state, t) {
       if (state === 'sealed') return t('hostSealed')
       if (state === 'extracted-unapplied') return t('hostExtracted')
-      if (state === 'applied-asar-renamed') return t('hostAppliedState')
+      if (state === 'applied-version-mismatch') return t('hostVersionMismatch')
+      if (state === 'applied-asar-renamed' || state === 'applied-app-only') return t('hostAppliedState')
       return t('hostStateUnknown')
     }
 
@@ -375,7 +395,8 @@ window.__ModuleLoader__.load({
         .filter(([, value]) => typeof value === 'number' && value > 0)
         .map(([key, value]) => `${key} ${value}`)
         .join(' · ') || '—'
-      const warnings = Array.isArray(data.warnings) ? data.warnings : []
+      const compatWarnings = (data.compat?.warnings ?? []).map((item) => `compat ${item.event}: ${item.message}`)
+      const warnings = [...(Array.isArray(data.warnings) ? data.warnings : []), ...compatWarnings]
       return h('section', { className: 'zr-root' },
         h('div', { className: 'zr-card' },
           h('div', { className: 'zr-head' },
@@ -470,4 +491,5 @@ window.__ModuleLoader__.load({
     }
   },
 })
+
 

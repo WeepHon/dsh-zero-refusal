@@ -64,7 +64,7 @@ function Write-Utf8NoBom([string]$Path, [string]$Text) {
 
 # 参与打包的顶层条目（存在才复制）
 $payload = @(
-  'index.js', 'client.js', 'contract.js', 'fusion.js', 'profiles.js', 'gateway.js', 'cordis.patch.yml', 'package.json',
+  'index.js', 'client.js', 'contract.js', 'fusion.js', 'profiles.js', 'gateway.js', 'compat.js', 'cordis.patch.yml', 'package.json',
   'icon.svg', 'README.md', 'README_EN.md', 'LICENSE', 'DISCLAIMER.md', 'SECURITY.md', '.github', 'CHANGELOG.md', 'install.ps1',
   'host-relax', 'locale', 'docs', 'examples', 'scripts', 'tests', '.gitignore'
 )
@@ -115,14 +115,20 @@ function Get-DshNode {
   throw '找不到可用的 Node：设置 DSH_EXE，或安装 node 后重试。'
 }
 
-function Get-JsYamlPath {
+function Get-JsYamlPath([string]$NodePath) {
   $rootDirs = @()
   if ($env:DSH_INSTALL_ROOT) { $rootDirs += $env:DSH_INSTALL_ROOT }
   $rootDirs += 'D:\DSH'
   foreach ($dir in $rootDirs) {
-    # asar 是单个文件，Test-Path 看不到里面的目录；只验证 asar 存在。
-    if (-not (Test-Path (Join-Path $dir 'resources\app.asar'))) { continue }
-    return (Join-Path $dir 'resources\app.asar\dsh\node_modules\js-yaml')
+    # 优先用已解包的 app（普通 Node 也能读）；没有再看 asar。
+    $unpacked = Join-Path $dir 'resources\app\dsh\node_modules\js-yaml'
+    if (Test-Path $unpacked) { return $unpacked }
+    $asar = Join-Path $dir 'resources\app.asar'
+    if (-not (Test-Path $asar)) { continue }
+    if ($NodePath -notlike '*Harness.exe') {
+      throw "普通 Node 不能把 app.asar 内部路径当模块加载（$asar）。请设置 DSH_EXE 指向 DSH 的 Harness.exe，或先解包 resources\app。"
+    }
+    return (Join-Path $asar 'dsh\node_modules\js-yaml')
   }
   throw '找不到 DSH 自带的 js-yaml；设置 DSH_INSTALL_ROOT 指向 DSH 安装目录。'
 }
@@ -171,7 +177,7 @@ if (entry?.config?.fidelityGuard !== true) fail('patch config.fidelityGuard 不�
 console.log(`ok ${expected} ${pkg.version}`)
 '@
     $node = Get-DshNode
-    $yamlPath = Get-JsYamlPath
+    $yamlPath = Get-JsYamlPath $node
     $isElectron = $node -like '*Harness.exe'
     $old = $env:ELECTRON_RUN_AS_NODE
     if ($isElectron) { $env:ELECTRON_RUN_AS_NODE = '1' }
@@ -212,12 +218,26 @@ function Assert-Zip([string]$ZipPath, [string[]]$Models) {
     throw "cordis.patch.yml 的 models 不符：$ZipPath，期望 $expected"
   }
   Assert-PatchParses $ZipPath $Models
-  foreach ($required in @('index.js', 'client.js', 'contract.js', 'fusion.js', 'profiles.js', 'gateway.js', 'scripts/eval.mjs', 'docs/EVAL.zh.md', 'host-relax/host-relax.cmd', 'host-relax/RESTORE-AI.md', 'tests/selftest.mjs', 'docs/USAGE.zh.md', 'LICENSE')) {
+  if (-not $pkg.dsh.client) { throw "package.json 缺少 dsh.client：$ZipPath" }
+  foreach ($required in @('index.js', 'client.js', 'fusion.js', 'profiles.js', 'gateway.js', 'compat.js', 'scripts/eval.mjs', 'docs/EVAL.zh.md', 'host-relax/bin/host-relax.js', 'host-relax/lib/engine.js', 'host-relax/package.json', 'host-relax/host-relax.cmd', 'host-relax/RESTORE-AI.md', 'tests/selftest.mjs', 'docs/USAGE.zh.md', 'LICENSE')) {
     $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
     try {
       $found = $zip.Entries | Where-Object { $_.FullName.EndsWith($required.Replace('\', '/')) }
       if (-not $found) { throw "缺少 $required：$ZipPath" }
     } finally { $zip.Dispose() }
+  }
+  # 相对 import 闭合：index.js 引用的每个 ./x.js 都必须在包里。
+  $indexText = Read-ZipEntry $ZipPath 'index.js'
+  $imports = [regex]::Matches($indexText, "from\s+['""]\./([^'""]+)['""]") | ForEach-Object { $_.Groups[1].Value }
+  $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+  try {
+    foreach ($rel in $imports) {
+      if (-not ($zip.Entries | Where-Object { $_.FullName.EndsWith($rel) })) { throw "index.js 引用了包里不存在的 ./$rel：$ZipPath" }
+    }
+  } finally { $zip.Dispose() }
+  $installText = Read-ZipEntry $ZipPath 'install.ps1'
+  foreach ($file in @('client.js', 'fusion.js', 'profiles.js', 'gateway.js', 'compat.js', 'host-relax')) {
+    if ($installText -notmatch [regex]::Escape("'$file'")) { throw "install.ps1 payload 缺少 $file：$ZipPath" }
   }
 }
 
@@ -279,4 +299,5 @@ try {
 } finally {
   if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
 }
+
 

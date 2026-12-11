@@ -49,10 +49,28 @@
 旁路：assembleWatch 记录契约是否被顶掉；assemble 缺段时补回（1.2.0）；dump_system_prompt 只读工具
       评测：scripts/eval.mjs 固定场景 + 日志指标（不调用真实模型）
       1.2.1 profile 覆盖检测           启动时对比 profile 的 models，不一致写 profile-mismatch
-      host-relax 1.8.2（独立）          核心宿主补丁 + 权限包默认关；UI 只读状态，手动 apply/revert
+      host-relax 1.8.4（独立）          核心宿主补丁 + 权限包默认关；UI 只读状态，手动 apply/revert
 ```
 
 第 3–7 层是**提示 + 有限重试**（`maxRetries` 封顶），不是保证：它改变不了模型权重、供应商侧过滤和工具失败。第 0/1 层是提示词工程，同样不是硬保证。
+
+## 1.8.4：DSH 升级兼容护栏
+
+- **兼容层**：新增 `compat.js`，6 个关键钩子经 `safeHook` 包装；注册/处理器异常只记 compat-warning，不再让整层静默失效。
+- **载荷兼容**：`normalizeErrorPayload` 统一 `failure` / `error` / `cause`，DSH 改字段仍能分类。
+- **host-relax 版本护栏**：备份 manifest 的 `hostVersion` 与当前 DSH 不一致时，`revert` 默认拒绝；状态显示“版本不匹配”，确认后才可用 `--allow-version-mismatch`。
+- **测试**：主包 65 项 + 16 个评测场景。
+- **版本**：主包与 host-relax 均为 **1.8.4**。
+
+## 1.8.3：审计修复
+
+- **安装完整性**：`install.ps1` payload 补入 `client.js`、`fusion.js`、`profiles.js`、`gateway.js`、`host-relax`，缺文件直接报错。
+- **证据验收**：工具调用收到成功的 `tool/result` 才算证据；失败/待结果不计为完成。
+- **任务账本**：同一任务刷新任务卡保留交付状态，新目标才重置。
+- **host-relax**：app-only 安装可备份/回滚；partial 补丁可补齐。
+- **评测/CLI/UI**：只统计真正经过 turn-stopping 的轮次；`--log` 缺值 exit 2；状态请求旧响应不再覆盖新状态。
+- **测试**：主包 61 项 + 16 个评测场景。
+- **版本**：主包与 host-relax 均为 **1.8.3**。
 
 ## 1.8.2：软转向计数修复
 
@@ -135,7 +153,7 @@
 
 启动时读 `%DSH_PROFILE_DIR%\cordis.patch.yml` 里 `zero-refusal.models`，与卡片当前配置对比；不一致时写 `profile-mismatch` 诊断，状态里带 `profile.models` / `profile.mismatch`。只读检测，不改 profile。
 
-主包携带 host-relax 1.8.2 的补丁引擎（核心宿主补丁 + 权限包默认关）。它不随主包安装自动应用，仍需退出 DSH 后手动 `apply`；UI 只显示状态与检查兼容性，不提供应用按钮。用法见 [host-relax/README.md](host-relax/README.md)。
+主包携带 host-relax 1.8.4 的补丁引擎（核心宿主补丁 + 权限包默认关）。它不随主包安装自动应用，仍需退出 DSH 后手动 `apply`；UI 只显示状态与检查兼容性，不提供应用按钮。用法见 [host-relax/README.md](host-relax/README.md)。
 
 ## 1.2.0：clean replay + 契约缺段补回
 
@@ -217,9 +235,9 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
 
 保存即热重载；改 `package.json` 之类的文件则需要 toggle 一次 `set_plugin`。
 
-## 可选：危险/宿主级补丁包（host-relax 1.8.2）
+## 可选：危险/宿主级补丁包（host-relax 1.8.4）
 
-主包不改变工具能力边界。需要调整宿主能力时，用独立的 `dsh-zero-refusal-host-relax-1.8.2.zip`；它改的是宿主 `app.asar`，必须退出 DSH 后手动执行：
+主包不改变工具能力边界。需要调整宿主能力时，用独立的 `dsh-zero-refusal-host-relax-1.8.4.zip`；它改的是宿主 `app.asar`，必须退出 DSH 后手动执行：
 
 - 核心 11 项：read 上限、工具结果裁剪、重复调用提醒、子代理深度、官方身份句、web 外部内容提示、bash/pwsh 拒绝话术、升级提示、schema 审批文案、子代理 scope 锁；
 - 第 12 项“整段系统提示词替换”不在 host-relax 重复实现，由主包的契约/人格层负责；host-relax 只改宿主行为；
@@ -261,7 +279,7 @@ plugin_manager remove_bundle target=dsh-zero-refusal
 ## 文档
 
 - [使用说明](docs/USAGE.zh.md)：配置全表、调参、验证与排障
-- [host-relax 补丁包](docs/HOST-RELAX.zh.md)：host-relax 1.8.2 的 CLI、备份与还原
+- [host-relax 补丁包](docs/HOST-RELAX.zh.md)：host-relax 1.8.4 的 CLI、备份与还原
 - [评测基线](docs/EVAL.zh.md)：固定场景、日志指标与真实 A/B 协议
 - [身份中和](docs/IDENTITY-NEUTRALIZATION.zh.md)：`neutralizeIdentity` 的作用、手动开启、验证与回滚
 - [维护手册](docs/MAINTENANCE.zh.md)：代码地图、调用链、加规则/加层、升级 checklist
@@ -270,6 +288,9 @@ plugin_manager remove_bundle target=dsh-zero-refusal
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
+
+
+
 
 
 

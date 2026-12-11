@@ -1,10 +1,18 @@
 # dsh-zero-refusal 使用说明
 
-**版本：1.8.2** ｜ 适用：DeepSeek Harness 0.2.x ＋ 自带插件体系 ｜ 作者：WeepHon
+**版本：1.8.4** ｜ 适用：DeepSeek Harness 0.2.x ＋ 自带插件体系 ｜ 作者：WeepHon
 
 > 版本号规则见 [VERSIONING.zh.md](VERSIONING.zh.md)：小更新只加第三级，大更新只加第二级，第二级满十进第一级。
 
 这是一份完整的上手手册：它是什么、六层怎么工作、每个配置项怎么调、装完怎么验证、坏了怎么查，以及**怎么让一个新开的 AI 会话在五分钟内接管这个项目**。最后一节是可以直接复制的交接提示词。
+
+## 0.1 DSH 升级前后（1.8.4）
+
+1. **升级前**：如果 host-relax 已 apply，先在终端 `host-relax revert`，再退出 DSH。
+2. **升级 DSH**：正常覆盖安装；不要保留旧的 `app.asar.host-relax.bak` 去回滚新版本。
+3. **升级后**：先 `host-relax check`；版本不支持会明确报 `host-version-mismatch`/白名单拒绝，不会静默写坏。
+4. 重开 DSH 后看设置卡：`compat` 有警告就说明某个钩子/载荷变了，按警告事件名排查；没有警告不等于一定兼容，只是当前路径没触发。
+5. host-relax 的 `revert` 若发现备份 `hostVersion` 与当前 DSH 不同会默认拒绝；确认要回滚时用 `--allow-version-mismatch`，并先备份当前 `app.asar`。
 
 ---
 
@@ -229,7 +237,7 @@ DSH 升级后最可能漂移的就是那一批内部行为——先读该文档�
 
 日志看 `task-ledger-*` 与 `[TASK LEDGER]` 出现次数；账本只在 step 1 更新，长会话中途改计划时依赖模型写出新任务卡。
 
-## 2.13 host-relax 1.8.2：安全应用与恢复
+## 2.13 host-relax 1.8.4：安全应用与恢复
 
 host-relax 版本跟随主包；1.8.0 自身行为不变。
 
@@ -600,6 +608,8 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 
 | 版本 | 变更 |
 |---|---|
+| 1.8.4 | 小更新：DSH 升级兼容层（safeHook / normalizeErrorPayload）+ host-relax 备份版本护栏；65 项主包测试；host-relax 同步 1.8.4 |
+| 1.8.3 | 小更新：审计修复（安装完整性、证据验收、任务账本、host-relax app-only、评测/CLI/UI） |
 | 1.8.2 | 小更新：修 `softDeflections` 计数（此前只累加 `steers['soft-deflection']`，全局/会话计数一直是 0）；deferral 语义不变；host-relax 同步 1.8.2 |
 | 1.8.1 | 小更新：修 `agent/request-error` 的真实载荷（`{turn,step,failure}`，不是 `error`），`PI_AI_ERROR` 能正确分类；新增 `agent/error` 监听，最终失败也记 `gateway-stop`/`gatewayStops`；58 项测试；host-relax 同步 1.8.1 |
 | 1.8.0 | 大更新：每步指令降噪 + 纠正阶梯改为任务重述/部分交付/工程师角色/最后手段；新增软转向检测 `softDeflectionGuard` + `[SOFT DEFLECTION CORRECTIVE]` + clean replay；网关 content-filter（`PI_AI_ERROR`/cybersecurity risk/Daybreak）同轮停止重试，只记录不绕过；统计加 `softDeflections`/`gatewayStops`；57 项主包测试；host-relax 同步 1.8.0 |
@@ -640,6 +650,9 @@ steer {"key":"<session>:1","used":1,"kind":"refusal","level":1,"confidence":"hig
 | 0.2.1 | 零依赖重写（手写 Standard Schema）、`debugLog`、真实 agent 验证 |
 | 0.2.0 | 修复加载失败；三层机制落地 |
 | 0.1.0 | 初版 |
+
+
+
 
 
 

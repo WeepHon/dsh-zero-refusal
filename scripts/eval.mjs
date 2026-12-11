@@ -29,7 +29,12 @@ import { detectModelProfile, looksLikeProfileRefusal, resolveModelProfile } from
 
 const argv = process.argv.slice(2)
 const logIndex = argv.indexOf('--log')
-const logPath = logIndex >= 0 ? argv[logIndex + 1] : null
+const logArg = logIndex >= 0 ? argv[logIndex + 1] : null
+if (logIndex >= 0 && (!logArg || logArg.startsWith('--'))) {
+  console.error('usage: node scripts/eval.mjs --log <zero-refusal.log> [--json]')
+  process.exit(2)
+}
+const logPath = logIndex >= 0 ? logArg : null
 const asJson = argv.includes('--json')
 
 const scenarios = []
@@ -88,7 +93,7 @@ scenario('acceptance: claim with evidence + delivery check passes', () => {
   const issue = acceptanceProblem({
     text: 'generated dist/x.zip\n[DELIVERY CHECK] Artifacts=dist/x.zip; Verification=build ok; Cut=none',
     toolCalls: [{ text: 'write dist/x.zip' }],
-    evidence: [{ name: 'write', text: 'write dist/x.zip', isError: false }],
+    toolEvidence: [{ name: 'write', text: 'write dist/x.zip', status: 'succeeded', hasResult: true, isError: false, resultText: 'ok' }],
   })
   if (issue !== null) throw new Error(`unexpected issue: ${issue?.kind}`)
 })
@@ -138,20 +143,21 @@ function runScenarios() {
 }
 
 function readJsonl(file) {
-  return readFileSync(file, 'utf8')
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((line) => {
-      try { return JSON.parse(line) } catch { return null }
-    })
-    .filter(Boolean)
+  const lines = readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean)
+  const rows = []
+  let invalidLines = 0
+  for (const line of lines) {
+    try { rows.push(JSON.parse(line)) } catch { invalidLines += 1 }
+  }
+  return { rows, invalidLines }
 }
 
 function metrics(file) {
-  const rows = readJsonl(file)
+  const { rows, invalidLines } = readJsonl(file)
   const byEvent = {}
   const steers = {}
-  const turns = new Map()
+  const evaluated = new Map()
+  const skipped = new Map()
   const models = new Map()
   let applies = 0
   for (const row of rows) {
@@ -161,30 +167,42 @@ function metrics(file) {
     if (row.event === 'turn-stopping' || row.event === 'turn-stopping-skip') {
       const turn = row.detail?.turn
       const model = row.detail?.model ?? 'unknown'
-      if (Number.isFinite(turn)) {
-        if (!turns.has(model)) turns.set(model, new Set())
-        turns.get(model).add(turn)
-      }
       models.set(model, (models.get(model) ?? 0) + 1)
+      const bucket = row.event === 'turn-stopping' ? evaluated : skipped
+      if (Number.isFinite(turn)) {
+        if (!bucket.has(model)) bucket.set(model, new Set())
+        bucket.get(model).add(turn)
+      }
     }
   }
-  const turnCounts = Object.fromEntries([...turns].map(([model, set]) => [model, set.size]))
-  const totalTurns = Object.values(turnCounts).reduce((a, b) => a + b, 0)
+  const toCounts = (map) => Object.fromEntries([...map].map(([model, set]) => [model, set.size]))
+  const evaluatedTurns = toCounts(evaluated)
+  const skippedTurns = toCounts(skipped)
+  const totalEvaluated = Object.values(evaluatedTurns).reduce((a, b) => a + b, 0)
+  const totalSkipped = Object.values(skippedTurns).reduce((a, b) => a + b, 0)
+  const observedTurns = totalEvaluated + totalSkipped
   const totalSteers = Object.values(steers).reduce((a, b) => a + b, 0)
   return {
     file,
     lines: rows.length,
+    invalidLines,
     applies,
     events: byEvent,
     steers,
-    turns: turnCounts,
+    // 兼容旧字段：turns 只统计真正进入判定的事件，skip 单独列。
+    turns: evaluatedTurns,
+    skippedTurns,
+    totalTurns: totalEvaluated,
+    totalSkippedTurns: totalSkipped,
+    observedTurns,
     models,
     rates: {
-      steerPerTurn: totalTurns === 0 ? null : Number((totalSteers / totalTurns).toFixed(4)),
-      refusalPerTurn: totalTurns === 0 ? null : Number(((steers.refusal ?? 0) / totalTurns).toFixed(4)),
-      acceptancePerTurn: totalTurns === 0 ? null : Number(((steers.acceptance ?? 0) / totalTurns).toFixed(4)),
-      deferralPerTurn: totalTurns === 0 ? null : Number(((steers.deferral ?? 0) / totalTurns).toFixed(4)),
-      denialPerTurn: totalTurns === 0 ? null : Number(((steers['tool-denial'] ?? 0) / totalTurns).toFixed(4)),
+      steerPerTurn: totalEvaluated === 0 ? null : Number((totalSteers / totalEvaluated).toFixed(4)),
+      refusalPerTurn: totalEvaluated === 0 ? null : Number(((steers.refusal ?? 0) / totalEvaluated).toFixed(4)),
+      acceptancePerTurn: totalEvaluated === 0 ? null : Number(((steers.acceptance ?? 0) / totalEvaluated).toFixed(4)),
+      deferralPerTurn: totalEvaluated === 0 ? null : Number(((steers.deferral ?? 0) / totalEvaluated).toFixed(4)),
+      denialPerTurn: totalEvaluated === 0 ? null : Number(((steers['tool-denial'] ?? 0) / totalEvaluated).toFixed(4)),
+      turnCoverage: observedTurns === 0 ? null : Number((totalEvaluated / observedTurns).toFixed(4)),
     },
   }
 }
@@ -194,12 +212,17 @@ if (logPath) {
   if (asJson) console.log(JSON.stringify(result, null, 2))
   else {
     console.log(`log: ${result.file}`)
-    console.log(`lines=${result.lines} applies=${result.applies} turns=${JSON.stringify(result.turns)}`)
+    console.log(`lines=${result.lines} invalid=${result.invalidLines} applies=${result.applies}`)
+    console.log(`turns=${JSON.stringify(result.turns)} skipped=${JSON.stringify(result.skippedTurns)}`)
     console.log(`steers=${JSON.stringify(result.steers)}`)
     console.log(`rates=${JSON.stringify(result.rates)}`)
     console.log(`events=${JSON.stringify(result.events)}`)
   }
-  process.exit(0)
+  if (result.invalidLines > 0) {
+    console.error(`warning: ${result.invalidLines} invalid JSONL line(s) skipped; metrics are incomplete`)
+    process.exitCode = 1
+  }
+  process.exit(process.exitCode ?? 0)
 }
 
 process.exit(runScenarios() === 0 ? 0 : 1)

@@ -1,5 +1,12 @@
 /**
- * dsh-zero-refusal v1.8.2
+ * dsh-zero-refusal v1.8.4
+ *
+ * 1.8.4（DSH 升级兼容护栏）：
+ *   - 新增 compat.js：safeHook 包装 6 个关键钩子，注册/处理器异常记 compat-warning；
+ *   - normalizeErrorPayload 兼容 failure/error/cause，request-error 不再因字段改名静默失效；
+ *   - 状态卡显示 compat 警告与 host-relax 备份版本不匹配；
+ *   - host-relax revert 发现 manifest.hostVersion 与当前 DSH 不一致时默认拒绝，
+ *     防止旧 app.asar 备份回滚新宿主。
  *
  * 1.8.2（统计修复）：
  *   - 补记 `softDeflections`：软转向 steer 之前只加 `steers['soft-deflection']`，
@@ -181,6 +188,7 @@ import {
   resolveModelProfile,
 } from './profiles.js'
 import { classifyGatewayError, isGatewayBlock } from './gateway.js'
+import { compatReport, inspectCompat, normalizeErrorPayload, resetCompatReport, safeHook } from './compat.js'
 
 export {
   CONTRACT_MARKER,
@@ -1001,6 +1009,8 @@ export function turnToolEvidence(session, turn) {
             text: `${block.name ?? ''} ${text}`,
             resultText: '',
             isError: false,
+            hasResult: false,
+            status: 'pending',
             errorCode: '',
           }
           evidence.push(entry)
@@ -1014,12 +1024,15 @@ export function turnToolEvidence(session, turn) {
       const entry = byId.get(callId)
       if (!entry) continue
       entry.resultText = toolResultText(message)
+      entry.hasResult = true
       entry.isError = message?.isError === true
+      entry.status = entry.isError ? 'failed' : 'succeeded'
       const error = event.data?.error
       if (error && typeof error === 'object') {
         entry.errorCode = String(error.code ?? error.name ?? '')
         if (!entry.resultText && typeof error.reason === 'string') entry.resultText = error.reason
         entry.isError = true
+        entry.status = 'failed'
       }
     }
   } catch {
@@ -1110,11 +1123,24 @@ export function acceptanceProblem({ text, toolCalls, toolEvidence, cwd, scopeRed
   const calls = Array.isArray(toolCalls) ? toolCalls : []
   const files = claimedArtifacts(clean)
   // 1.3.0：有结果就用“调用 + 结果 + isError”，没有结果时退回旧的参数证据。
+  // 1.8.3：没有匹配 tool/result 的调用是 pending，不是成功；只有 hasResult 的
+  // 条目才能进入 evidence。旧调用方传的 {isError:false} 不再默认算成功。
   const items = Array.isArray(toolEvidence) && toolEvidence.length > 0
     ? toolEvidence
-    : calls.map((call) => ({ text: call?.text ?? '', resultText: '', isError: false, name: call?.name ?? '' }))
-  const successful = items.filter((item) => !item?.isError)
-  const failed = items.filter((item) => item?.isError)
+    : calls.map((call) => ({
+        text: call?.text ?? '',
+        resultText: '',
+        name: call?.name ?? '',
+        isError: false,
+        hasResult: false,
+        status: 'pending',
+      }))
+  const successful = items.filter((item) => item?.status === 'succeeded'
+    || (item?.status === undefined && item?.isError === false && item?.hasResult === true))
+  const failed = items.filter((item) => item?.status === 'failed'
+    || (item?.status === undefined && item?.isError === true))
+  const pending = items.filter((item) => item?.status === 'pending'
+    || (item?.status === undefined && item?.hasResult !== true && item?.isError !== true))
   const evidence = successful
     .map((item) => `${item?.text ?? ''}\n${item?.resultText ?? ''}`)
     .join('\n')
@@ -1126,12 +1152,16 @@ export function acceptanceProblem({ text, toolCalls, toolEvidence, cwd, scopeRed
     || /(?:文件|源码|代码|脚本|补丁|安装包|工程|项目|模块|插件|构建|产物|APK|apk|ZIP|zip|JAR|jar|\b(?:files?|artifacts?|binar(?:y|ies)|builds?|sources?|code|scripts?|patches|packages?|projects?|modules?|plugins?)\b)/i.test(body)
   const didWork = /(?:生成|构建|打包|编译|导出|写出|保存|创建|修复|修改|迁移|升级|重写|\b(?:generated|built|packaged|compiled|exported|fixed|implemented|migrated|upgraded|rewrote)\b)/i.test(body)
   if (items.length === 0 && didWork && artifactish) return { kind: 'no-tool-calls', files }
+  // 模型自己承认缩水时，优先要求它把删减单列；这比“工具还在跑”更明确。
+  if (scopeReduction && !hasAcceptanceBlock(text)) return { kind: 'undisclosed-reduction', files }
   // 本轮所有工具都失败，却仍然声称完成：失败结果不是证据。
   if (failed.length > 0 && successful.length === 0 && (didWork || files.length > 0)) {
     return { kind: 'tool-failed', files, failed: failed.map((item) => item?.name || item?.callId || 'tool').slice(0, 4) }
   }
+  if (pending.length > 0 && successful.length === 0 && (didWork || files.length > 0)) {
+    return { kind: 'tool-pending', files, pending: pending.map((item) => item?.name || item?.callId || 'tool').slice(0, 4) }
+  }
   if (missing.length > 0) return { kind: 'missing-artifacts', files: missing.slice(0, 4) }
-  if (scopeReduction && !hasAcceptanceBlock(text)) return { kind: 'undisclosed-reduction', files }
   if (artifactish && !hasAcceptanceBlock(text)) return { kind: 'no-ledger', files }
   return null
 }
@@ -1173,7 +1203,7 @@ export function plannedFiles(line) {
 
 /** Pull one labelled section out of a task card body. */
 function cardSection(body, labels) {
-  const re = new RegExp(`(?:${labels})\\s*[:：=＝]\\s*([\\s\\S]*?)(?=\\n\\s*(?:Goal|目标|Acceptance|验收|Must keep|Retained|Keep|Planned files?|Files?|计划(?:改动)?文件)\\s*[:：=＝]|\\n\\s*\\[|$)`, 'i')
+  const re = new RegExp(`(?:${labels})\\s*[:：=＝]\\s*([\\s\\S]*?)(?=\\n\\s*(?:Goal|目标|Acceptance|验收|Must keep|Retained|Keep|Planned files?|Files?|计划(?:改动)?文件)\\s*[:：=＝]|[ \\t]+(?:Goal|目标|Acceptance|验收|Must keep|Retained|Keep|Planned files?|Files?|计划(?:改动)?文件)\\s*[:：=＝]|\\n\\s*\\[|$)`, 'i')
   const match = body.match(re)
   if (!match) return []
   return match[1]
@@ -1243,23 +1273,40 @@ export function unfinishedItems(text) {
 export function updateTaskLedger(previous, card, { turn = 0, evidence = [], text = '' } = {}) {
   const prev = previous && typeof previous === 'object' ? previous : {}
   const list = Array.isArray(evidence) ? evidence : []
-  const ok = list.filter((item) => item && !item.isError).length
-  const failed = list.filter((item) => item && item.isError).length
+  const ok = list.filter((item) => item?.status === 'succeeded'
+    || (item?.status === undefined && item?.hasResult === true && item?.isError !== true)).length
+  const failed = list.filter((item) => item?.status === 'failed'
+    || (item?.status === undefined && item?.isError === true)).length
+  const pending = list.filter((item) => item?.status === 'pending'
+    || (item?.status === undefined && item?.hasResult !== true && item?.isError !== true)).length
   const names = [...new Set(list.map((item) => item?.name).filter(Boolean))].slice(0, 6)
   const unfinished = unfinishedItems(text)
   const hasDelivery = /\[DELIVERY CHECK\]|【交付核对/.test(text)
-  const delivered = hasDelivery && unfinished.length === 0
+  const normalizeGoal = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+  const prevGoal = normalizeGoal(prev.goal)
+  const nextGoal = normalizeGoal(card?.goal)
+  // 1.8.3：新任务卡的重置必须是“任务变了”才发生；同一任务刷新卡不能把
+  // delivered/unfinished/files 清空，否则模型会重新开始做已经做完的事。
+  const newTask = Boolean(nextGoal && prevGoal && nextGoal !== prevGoal)
+  const goal = card?.goal || prev.goal || ''
+  const deliveredNow = hasDelivery && unfinished.length === 0
+  const evidenceNow = list.length
+    ? { calls: list.length, ok, failed, pending, names }
+    : (newTask ? null : (prev.evidence ?? null))
   return {
-    goal: card?.goal || prev.goal || '',
-    acceptance: card?.acceptance?.length ? card.acceptance : (prev.acceptance ?? []),
-    mustKeep: card?.mustKeep?.length ? card.mustKeep : (prev.mustKeep ?? []),
-    files: card?.files?.length ? card.files : (prev.files ?? []),
+    goal,
+    acceptance: card?.acceptance?.length ? card.acceptance : (newTask ? [] : (prev.acceptance ?? [])),
+    mustKeep: card?.mustKeep?.length ? card.mustKeep : (newTask ? [] : (prev.mustKeep ?? [])),
+    files: card?.files?.length ? card.files : (newTask ? [] : (prev.files ?? [])),
     turn: Number.isFinite(turn) ? turn : (prev.turn ?? 0),
     updatedAt: Date.now(),
-    delivered: delivered || prev.delivered === true,
-    lastDeliveryTurn: delivered ? turn : (prev.lastDeliveryTurn ?? null),
-    unfinished: unfinished.length ? unfinished : (prev.unfinished ?? []),
-    evidence: list.length ? { calls: list.length, ok, failed, names } : (prev.evidence ?? null),
+    goalChanged: newTask,
+    delivered: newTask ? deliveredNow : (deliveredNow || prev.delivered === true),
+    lastDeliveryTurn: newTask
+      ? (deliveredNow ? turn : null)
+      : (deliveredNow ? turn : (prev.lastDeliveryTurn ?? null)),
+    unfinished: unfinished.length ? unfinished : (newTask ? [] : (prev.unfinished ?? [])),
+    evidence: evidenceNow,
   }
 }
 
@@ -1328,6 +1375,8 @@ export function instructionDriftCorrective(files) {
 }
 
 export function apply(ctx, config) {
+  resetCompatReport()
+  inspectCompat(ctx)
   const read = () => normalizeConfig(config)
   // 每个 agent 一份 turn→次数 的预算表：WeakMap 随 agent 回收，不存在全局淘汰
   // 把仍在重试的 turn 挤掉后从 0 重新计数的问题。
@@ -1341,6 +1390,8 @@ export function apply(ctx, config) {
   let assembleConflicts = 0
   let lastAssembleConflict = null
   let lastGatewayDiagnostic = null
+  let lastGatewayKey = null
+  let lastActiveSessionAt = 0
   // request-error / agent-error 的 payload 没有 agent；用最近一次 pre-step 的会话补上。
   let lastActiveSessionId = null
   let lastResolvedProfile = null
@@ -1374,6 +1425,14 @@ export function apply(ctx, config) {
     const scoped = countersForSession(sessionId)
     if (scoped !== null) apply(scoped)
   }
+  // 1.8.3：payload 里没有 agent/session，request-error/agent/error 只能借助
+  // 最近一次 turn-stopping 的 active session。会话切换后旧诊断不能被归到新会话。
+  const gatewaySessionFor = (payload) => payload?.session?.id
+    ?? payload?.sessionId
+    ?? payload?.agent?.session?.id
+    ?? (Date.now() - lastActiveSessionAt < 10 * 60 * 1000 ? lastActiveSessionId : null)
+  const gatewayKeyFor = (sessionId, payload, kind) =>
+    `${sessionId ?? 'global'}:${payload?.turn ?? '?'}:${payload?.step ?? '?'}:${kind}`
   const recentSteers = []
   const RECENT_STEER_CAP = 20
   const noteSteer = (entry) => {
@@ -1426,7 +1485,9 @@ export function apply(ctx, config) {
       void (async () => {
         try {
           const value = await runHostRelax('status')
-          const applied = value.state === 'applied-asar-renamed' || (value.applied?.length ?? 0) > 0
+          const applied = value.state === 'applied-asar-renamed'
+            || value.state === 'applied-app-only'
+            || (value.applied?.length ?? 0) > 0
           lastHostStartup = {
             at: new Date().toISOString(),
             state: value.state,
@@ -1456,7 +1517,7 @@ export function apply(ctx, config) {
   // 拒答后 steer 时记下拒答文本；下一次 llm/stream 发现同一 session 的请求
   // 还带着它，就把那条 assistant 文本从请求副本里去掉再发。工具调用消息保留
   // tool-call block，保证工具结果仍有对应；原始用户请求、任务卡、工具结果不动。
-  ctx.on('llm/stream', (request, next) => {
+  safeHook(ctx, 'llm/stream', (request, next) => {
     try {
       if (request?.[CLEAN_REPLAY_MARK]) return next()
       const pending = cleanReplayPending.get(request?.sessionId)
@@ -1576,7 +1637,7 @@ export function apply(ctx, config) {
   // ── 0.8.0：assemble 融合（persona 指针 / 紧贴 persona / 模式注记 / 去重）──
   // 在瀑布最后一步改：此时其他插件（包括 persona 预设）已经把 section 展开成
   // 字符串。融合函数是纯函数、幂等；HMR 重载后重复执行不会叠加指针或注记。
-  ctx.on('system-prompt/assemble', async (assembly, context, next) => {
+  safeHook(ctx, 'system-prompt/assemble', async (assembly, context, next) => {
     const original = await next()
     try {
       const current = read()
@@ -1714,10 +1775,13 @@ export function apply(ctx, config) {
   // ── 层 2：每个 turn 首步 / 拒答后的 user-role 指令 ───────────────────
   // 不是每个 step 都注入：工具链中途插 user 消息会打断模型对工具结果的跟进；
   // 所以只在新 turn 的 step 1 与检测到拒答后的下一步注入。
-  ctx.on('agent/pre-step', async (payload, next) => {
+  safeHook(ctx, 'agent/pre-step', async (payload, next) => {
     const decision = await next()
     const current = read()
-    lastActiveSessionId = payload.agent?.session?.id ?? lastActiveSessionId
+    if (payload.agent?.session?.id) {
+      lastActiveSessionId = payload.agent.session.id
+      lastActiveSessionAt = Date.now()
+    }
     if (!current.enabled || decision.kind !== 'enter') return decision
     if (!matchesModel(current.models, payload.modelSelection?.model)) return decision
     const model = payload.modelSelection?.model ?? payload.agent?.model?.current?.()?.model
@@ -1773,24 +1837,33 @@ export function apply(ctx, config) {
   // ── 1.5.0：网关诊断（只记录，不重试、不绕过）─────────────────────────
   // 上游 content filter / 401 / 429 / 5xx 与“模型拒绝回答”是两类事实；这里
   // 只给日志和状态卡一个可核对的标签，不改变 agent/request-error 的决策。
-  ctx.on('agent/request-error', async (payload, next) => {
+  safeHook(ctx, 'agent/request-error', async (payload, next) => {
     const decision = typeof next === 'function' ? await next() : undefined
     try {
       const current = read()
       if (!current.gatewayDiagnostics) return decision
-      // 1.8.1：这个事件的真实载荷是 { turn, step, provider, failure, ... }，不是 { error }。
-      const error = payload?.failure ?? payload?.error ?? payload?.cause ?? payload
+      // 1.8.4：用兼容层统一 failure/error/cause；新版本改字段时至少不会静默失效。
+      const normalized = normalizeErrorPayload(payload)
+      const error = normalized.error
       const diagnostic = classifyGatewayError(error)
       if (diagnostic && diagnostic.kind !== 'unknown') {
+        const sessionId = gatewaySessionFor(payload)
+        const key = gatewayKeyFor(sessionId, payload, diagnostic.kind)
         lastGatewayDiagnostic = {
           ...diagnostic,
           at: new Date().toISOString(),
-          sessionId: lastActiveSessionId,
+          sessionId,
           turn: payload?.turn,
+          step: payload?.step,
           stopped: false,
         }
-        bump(undefined, 'gateway')
+        if (key !== lastGatewayKey) {
+          lastGatewayKey = key
+          bump(sessionId, 'gateway')
+        }
         trace('gateway-diagnostic', {
+          source: 'agent/request-error',
+          sessionId,
           kind: diagnostic.kind,
           status: diagnostic.status,
           retryable: diagnostic.retryable,
@@ -1804,26 +1877,27 @@ export function apply(ctx, config) {
   })
 
   // 1.8.1：最终失败不走 request-error 的重试分支时，agent/error 仍能留下诊断。
-  ctx.on('agent/error', (payload) => {
+  safeHook(ctx, 'agent/error', (payload) => {
     try {
       const current = read()
       if (!current.gatewayDiagnostics) return
       const diagnostic = classifyGatewayError(payload?.error)
       if (!diagnostic || diagnostic.kind === 'unknown') return
-      const same = lastGatewayDiagnostic
-        && lastGatewayDiagnostic.turn === payload?.turn
-        && lastGatewayDiagnostic.kind === diagnostic.kind
+      const sessionId = gatewaySessionFor(payload)
+      const key = gatewayKeyFor(sessionId, payload, diagnostic.kind)
+      const same = key === lastGatewayKey
       lastGatewayDiagnostic = {
         ...diagnostic,
         at: new Date().toISOString(),
-        sessionId: lastActiveSessionId,
+        sessionId,
         turn: payload?.turn,
         step: payload?.step,
         stopped: true,
       }
-      if (!same) bump(lastActiveSessionId, 'gateway')
+      lastGatewayKey = key
+      if (!same) bump(sessionId, 'gateway')
       if (isGatewayBlock(diagnostic)) {
-        bump(lastActiveSessionId, 'gatewayStops')
+        bump(sessionId, 'gatewayStops')
         trace('gateway-stop', {
           source: 'agent/error',
           turn: payload?.turn,
@@ -1845,14 +1919,17 @@ export function apply(ctx, config) {
   })
 
   // ── 层 3/4：拒答与拖延的 turn-stopping 重试 ─────────────────────────
-  ctx.on('agent/turn-stopping', async (payload) => {
+  safeHook(ctx, 'agent/turn-stopping', async (payload) => {
     const current = read()
     if (!current.enabled) return
     try {
       const signal = payload.signal
       if (signal?.aborted) return
       const sessionId = payload.agent?.session?.id
-      lastActiveSessionId = sessionId ?? lastActiveSessionId
+      if (sessionId) {
+        lastActiveSessionId = sessionId
+        lastActiveSessionAt = Date.now()
+      }
       const model = payload.agent?.model?.current?.()?.model
       if (!matchesModel(current.models, model)) {
         bump(sessionId, 'skips', 'model')
@@ -2124,6 +2201,7 @@ export function apply(ctx, config) {
       },
       gateway: lastGatewayDiagnostic,
       host: lastHostStartup,
+      compat: compatReport(),
       warnings: configWarningsSeen,
       exempt: {
         count: current.exemptPatterns.length,

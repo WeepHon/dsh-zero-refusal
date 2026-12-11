@@ -7,7 +7,13 @@ import { fileURLToPath } from 'node:url'
 import { openAsar, closeAsar, walkAsar, readAsarFile, extractAsar } from './asar.js'
 import { CORE_PATCHES } from './patches.js'
 
-const TOOL_VERSION = '1.8.2'
+const TOOL_VERSION = '1.8.4'
+
+/** 备份 manifest 的 hostVersion 是否适用于当前宿主；缺字段时保守放行（旧备份兼容）。 */
+export function isBackupVersionCompatible(manifest, hostVersion) {
+  if (!manifest?.hostVersion || !hostVersion) return true
+  return manifest.hostVersion === hostVersion
+}
 const SUPPORTED_HOSTS = ['0.2.2-rc.5']
 const BACKUP_DIR = path.join(os.homedir(), '.dsh', 'backups', 'zero-refusal-host-relax', 'host-patches')
 const MIN_FREE_BYTES = 768 * 1024 * 1024
@@ -174,6 +180,9 @@ export function checkCore({ installDir, patchIds } = {}) {
   const selectedPatchIds = normalizePatchIds(patchIds)
   const patches = CORE_PATCHES.filter((patch) => selectedPatchIds.includes(patch.id)).map((patch) => patchReport(paths, patch))
   const required = patches.filter((item) => item.required)
+  const manifest = readManifest(paths)?.latest
+  const appOnlyApplied = Boolean(manifest?.backupApp && fs.existsSync(manifest.backupApp))
+  const versionMismatch = !isBackupVersionCompatible(manifest, version)
   return {
     ok: true,
     tool: 'dsh-zero-refusal-host-relax',
@@ -182,7 +191,11 @@ export function checkCore({ installDir, patchIds } = {}) {
     hostSupported: SUPPORTED_HOSTS.includes(version),
     supportedHosts: SUPPORTED_HOSTS,
     installDir: dir,
-    state: fs.existsSync(paths.bak) ? 'applied-asar-renamed' : fs.existsSync(paths.app) ? 'extracted-unapplied' : 'sealed',
+    state: fs.existsSync(paths.bak)
+      ? (versionMismatch ? 'applied-version-mismatch' : 'applied-asar-renamed')
+      : (appOnlyApplied && fs.existsSync(paths.app) ? (versionMismatch ? 'applied-version-mismatch' : 'applied-app-only') : (fs.existsSync(paths.app) ? 'extracted-unapplied' : 'sealed')),
+    backupHostVersion: manifest?.hostVersion ?? null,
+    versionMismatch,
     patches,
     partial: patches.filter((item) => item.status === 'partial').map((item) => item.id),
     requiredOk: required.every((item) => item.ok),
@@ -277,8 +290,12 @@ export function applyCore({ installDir, dryRun = false, force = false, patchIds 
   const stamp = `${process.pid}-${Date.now()}`
   const staging = path.join(paths.resources, `app.host-relax-staging-${stamp}`)
   const oldApp = path.join(paths.resources, `app.host-relax-old-${stamp}`)
-  const originalAsarSha = sha256File(paths.asar)
+  const originalAsarSha = fs.existsSync(paths.asar) ? sha256File(paths.asar) : null
   const originalAppExists = fs.existsSync(paths.app)
+  // 1.8.3：app-only（已解包、app.asar 不存在）时，原 app 目录就是唯一原件。
+  // 不先复制一份备份，apply 在替换后删除旧目录，revert 就没有可回滚的对象。
+  const appOnly = originalAppExists && !fs.existsSync(paths.asar)
+  const appBackup = appOnly ? path.join(paths.resources, `app.host-relax-original-${stamp}`) : null
   const written = []
   const skipped = []
   const warnings = [...preflight.warnings]
@@ -289,6 +306,10 @@ export function applyCore({ installDir, dryRun = false, force = false, patchIds 
     if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true })
     if (originalAppExists) {
       fs.cpSync(paths.app, staging, { recursive: true })
+      if (appOnly) {
+        if (fs.existsSync(appBackup)) fs.rmSync(appBackup, { recursive: true, force: true })
+        fs.cpSync(paths.app, appBackup, { recursive: true })
+      }
     } else {
       const asar = openAsar(paths.asar)
       try { extractAsar(asar, staging) } finally { closeAsar(asar) }
@@ -299,12 +320,19 @@ export function applyCore({ installDir, dryRun = false, force = false, patchIds 
         if (item.status === 'missing' && !item.required) skipped.push(item.id)
         continue
       }
-      if (!item.ok) { skipped.push(item.id); continue }
+      // 1.8.3：partial 不能直接跳过。部分替换已经落盘、剩余 find 还在的补丁
+      // 必须补齐；补不齐的必选补丁要报错，可选补丁明确记为 skipped。
+      if (!item.ok && item.status !== 'partial') { skipped.push(item.id); continue }
       const patch = CORE_PATCHES.find((entry) => entry.id === item.id)
       const file = path.join(staging, ...item.target.split('/'))
       const before = fs.readFileSync(file, 'utf8')
       const result = applyPatchText(before, patch)
-      if (patch.required && result.skipped.length) throw new Error(`补丁 ${item.id} 写入前锚点失效：${result.skipped[0]}`)
+      if (result.skipped.length) {
+        if (patch.required) throw new Error(`补丁 ${item.id} 局部失效，无法补齐：${result.skipped[0]}`)
+        skipped.push(item.id)
+        warnings.push(`可选补丁 ${item.id} 只补齐了部分锚点`)
+        continue
+      }
       if (result.out !== before) {
         fs.writeFileSync(file, result.out, 'utf8')
         written.push(item.id)
@@ -351,6 +379,8 @@ export function applyCore({ installDir, dryRun = false, force = false, patchIds 
     originalAsarSha256: originalAsarSha,
     backup: fs.existsSync(paths.bak) ? paths.bak : null,
     originalAsar: paths.bak,
+    backupApp: appBackup && fs.existsSync(appBackup) ? appBackup : null,
+    appOnly,
   }
   const history = readJson(paths.manifest)
   const entries = Array.isArray(history?.backups) ? history.backups : []
@@ -370,6 +400,7 @@ export function applyCore({ installDir, dryRun = false, force = false, patchIds 
     preflight: { running: preflight.running, freeBytes: preflight.freeBytes },
     manifest: paths.manifest,
     backup: manifest.backup,
+    backupApp: manifest.backupApp,
     requiresRestart: true,
   }
 }
@@ -397,6 +428,8 @@ export function backupSummary(paths, { verify = false } = {}) {
     hostVersion: latest.hostVersion ?? null,
     patches: Array.isArray(latest.patches) ? latest.patches.length : 0,
     backup: paths.bak,
+    backupApp: latest.backupApp ?? null,
+    appOnly: latest.appOnly === true,
     sha256: latest.originalAsarSha256 ?? null,
     shaMatch,
     size: backupExists ? fs.statSync(paths.bak).size : null,
@@ -439,9 +472,38 @@ export function listBackupsCore({ installDir } = {}) {
   }
 }
 
-function restoreFromBak(paths, checked, { force = false } = {}) {
+function restoreFromBak(paths, checked, { force = false, allowVersionMismatch = false } = {}) {
   const summary = backupSummary(paths, { verify: true })
-  if (!fs.existsSync(paths.bak)) throw new Error('没有 app.asar.host-relax.bak；无法还原')
+  const manifest = readManifest(paths)?.latest
+  const backupVersion = manifest?.hostVersion ?? null
+  if (!isBackupVersionCompatible(manifest, checked.hostVersion) && !allowVersionMismatch) {
+    throw new Error(
+      `备份来自 DSH ${backupVersion}，当前 DSH 是 ${checked.hostVersion}；` +
+        '不能用旧备份回滚新宿主。请先重装当前版本 DSH，或确认后加 --allow-version-mismatch。'
+    )
+  }
+  if (!fs.existsSync(paths.bak)) {
+    // 1.8.3：app-only 模式下没有 asar 备份，原件是 app.host-relax-original-*。
+    const appBackup = manifest?.backupApp
+    if (!appBackup || !fs.existsSync(appBackup)) throw new Error('没有 app.asar.host-relax.bak 或 app 备份；无法还原')
+    let aside = null
+    if (fs.existsSync(paths.app)) {
+      aside = path.join(paths.resources, `app.host-relax-revert-${Date.now()}`)
+      fs.renameSync(paths.app, aside)
+    }
+    fs.renameSync(appBackup, paths.app)
+    return {
+      ok: true,
+      tool: 'dsh-zero-refusal-host-relax',
+      toolVersion: TOOL_VERSION,
+      installDir: checked.installDir,
+      changed: true,
+      backup: manifest,
+      backupApp: appBackup,
+      note: '已用 app 备份恢复原目录；当前 app 目录留作旁路备份',
+      requiresRestart: true,
+    }
+  }
   if (summary.shaMatch === false && !force) {
     throw new Error('备份 asar 的 sha256 与 manifest 不一致；确认后加 --force')
   }
@@ -466,12 +528,13 @@ function restoreFromBak(paths, checked, { force = false } = {}) {
   }
 }
 
-export function revertCore({ installDir, force = false } = {}) {
+export function revertCore({ installDir, force = false, allowVersionMismatch = false } = {}) {
   const dir = findInstallDir(installDir)
   const paths = pathsFor(dir)
   if (isDshRunning() && !force) throw new Error('DSH 正在运行；完全退出后再 revert（或加 --force）')
   const checked = checkCore({ installDir: dir })
-  if (fs.existsSync(paths.bak)) return restoreFromBak(paths, checked, { force })
+  const backup = backupSummary(paths, { verify: true })
+  if (fs.existsSync(paths.bak) || backup.appOnly === true) return restoreFromBak(paths, checked, { force, allowVersionMismatch })
   if (fs.existsSync(paths.app) && fs.existsSync(paths.asar)) {
     return { ok: true, toolVersion: TOOL_VERSION, installDir: dir, changed: false, note: 'app.asar 仍在，app 目录未生效；无需还原' }
   }
@@ -510,11 +573,11 @@ export function verifyCore({ installDir } = {}) {
   const backup = backupSummary(paths, { verify: true })
   const manifest = readManifest(paths)
   const problems = []
-  if (checked.state === 'applied-asar-renamed') {
-    if (!backup.exists) problems.push('已应用但找不到 app.asar.host-relax.bak')
-    if (backup.shaMatch === false) problems.push('备份 asar 的 sha256 与 manifest 不一致')
+  if (checked.state === 'applied-asar-renamed' || checked.state === 'applied-app-only') {
+    if (!backup.exists && backup.appOnly !== true) problems.push('已应用但找不到 app.asar.host-relax.bak 或 app 备份')
+    if (backup.exists && backup.shaMatch === false) problems.push('备份 asar 的 sha256 与 manifest 不一致')
     if (!manifest?.latest) problems.push('缺少 manifest.json')
-    if (manifest?.latest && !manifest.latest.originalAsarSha256) problems.push('manifest 缺少 originalAsarSha256')
+    if (manifest?.latest && checked.state === 'applied-asar-renamed' && !manifest.latest.originalAsarSha256) problems.push('manifest 缺少 originalAsarSha256')
   }
   if (checked.partial.length) problems.push(`部分应用：${checked.partial.join(', ')}`)
   if (checked.requiredMissing.length) problems.push(`缺少必需补丁：${checked.requiredMissing.join(', ')}`)
@@ -544,4 +607,6 @@ export function doctorCore({ installDir } = {}) {
 }
 
 export { TOOL_VERSION, SUPPORTED_HOSTS }
+
+
 

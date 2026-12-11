@@ -33,6 +33,7 @@
 | `index.js` `ctx.inject(['settings'], …)` | `settings.configure({auto:false}, ctx.fiber)` 把插件挂到设置卡；失败只记 `ui-settings-failed` | UI 不显示时先看日志这行 |
 | `index.js` `ctx.inject(['connection'], …)` | `connection.rpc.handle('/dsh-zero-refusal', …)`；headless/CLI 下自动跳过 | 改 RPC 协议 |
 | `client.js` | ModuleLoader 工厂、`ZeroRefusalCard`、`HostRelaxCard`、5 开关、zh/en 字典、CSS；host-relax 只读 | 改设置卡外观/文案 |
+| `compat.js` | `safeHook` 包装 6 个关键钩子；`normalizeErrorPayload` 统一 `failure/error/cause`；compat 报告 | DSH 改钩子/载荷时先查这里和状态卡 `compat` |
 | `host-relax/bin/host-relax.js` | 独立 CLI：`status/check/apply/revert/doctor`、`--permissions`；app.asar 补丁引擎；Electron 下设 `process.noAsar` | 改补丁目标/备份逻辑 |
 | `host-relax/lib/patches.js` | 11 个宿主补丁锚点；`check` 只读匹配 | 适配新 DSH 版本 |
 | `index.js:40-46` | `name` / `inject(['systemPrompt','tools'])` | 极少改；去掉 `tools` 会让 `dump_system_prompt` 消失 |
@@ -135,6 +136,14 @@
 - 输出契约：`output.schema` 必须是 `{type:'string'}`，`render` 返回 `[{type:'text',text}]`，否则工具调用会失败。
 - 失败兜底：`assemble({...})` 抛错时回退 `assemble({})`，再失败返回错误文本——不要 throw 到 agent。
 - 路径依赖 `process.resourcesPath`；DSH 升级后若 `tool-unavailable`，先查 asar 里 `node_modules/@deepseek-ai/dsh-tool` 是否还在。
+
+### 4.7 DSH 升级检查（1.8.4）
+
+1. 升级前若 host-relax 已 apply：先 `host-relax revert`，再退出 DSH。
+2. 升级后先 `host-relax check`；不要用旧备份回滚新宿主，`revert` 在版本不一致时会拒绝。
+3. 打开设置卡看 `compat`：出现 `compat-warning` 说明某个钩子/载荷变了；按事件名查 `index.js` 对应注册点。
+4. 跑 `tests/selftest.mjs` + `scripts/eval.mjs`；再用真实路由做一次软转向/网关场景。
+5. 新版本 DSH 需要新锚点时，在 `host-relax/lib/patches.js` 增加版本分支，不要放宽 `SUPPORTED_HOSTS` 蒙混过关。
 
 ---
 

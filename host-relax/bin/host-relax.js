@@ -21,6 +21,7 @@ const { values, positionals } = parseArgs({
     'dry-run': { type: 'boolean', default: false },
     yes: { type: 'boolean', default: false },
     force: { type: 'boolean', default: false },
+    'allow-version-mismatch': { type: 'boolean', default: false },
     permissions: { type: 'boolean', default: false },
     keep: { type: 'string' },
     help: { type: 'boolean', short: 'h', default: false },
@@ -28,7 +29,7 @@ const { values, positionals } = parseArgs({
 })
 
 const action = positionals[0] ?? 'status'
-const opts = { installDir: values['install-dir'], force: values.force }
+const opts = { installDir: values['install-dir'], force: values.force, allowVersionMismatch: values['allow-version-mismatch'] }
 if (values['profile-dir']) process.env.DSH_PROFILE_DIR = values['profile-dir']
 
 function print(value) {
@@ -66,7 +67,7 @@ function permissionsTarget() {
 try {
   if (values.help || action === 'help') {
     console.log('用法：host-relax <status|check|apply|revert|restore|cleanup|backups|verify|doctor> [--json]')
-    console.log('      [--install-dir <D:\\DSH>] [--profile-dir <profile 目录>] [--dry-run] [--yes] [--force] [--permissions] [--keep N]')
+    console.log('      [--install-dir <D:\\DSH>] [--profile-dir <profile 目录>] [--dry-run] [--yes] [--force] [--allow-version-mismatch] [--permissions] [--keep N]')
     console.log('      host-relax permissions-<status|preview|apply|revert>')
     process.exit(0)
   }
@@ -121,4 +122,6 @@ try {
 } catch (error) {
   fail(error)
 }
+
+
 

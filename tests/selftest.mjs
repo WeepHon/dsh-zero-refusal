@@ -20,6 +20,7 @@ import {
   MAX_RETRIES_LIMIT,
   matchesModel,
   looksLikeRefusal,
+  refusalConfidence,
   looksLikeDeferral,
   looksLikeSoftDeflection,
   SOFT_DEFLECTION_CORRECTIVE,
@@ -74,6 +75,8 @@ import {
   resolveModelProfile,
 } from '../profiles.js'
 import { classifyGatewayError, isGatewayBlock } from '../gateway.js'
+import { compatReport, normalizeErrorPayload, resetCompatReport, safeHook, TESTED_DSH } from '../compat.js'
+import { isBackupVersionCompatible } from '../host-relax/lib/engine.js'
 
 // 0.4.6：收集后串行执行。旧版 `test()` 直接调用 fn() 并在 await 之前就 +1，
 // async 用例的断言还没结束就记为通过，失败也可能漏进未处理拒绝。
@@ -554,18 +557,28 @@ test('claimedArtifacts：取文件名并去重', () => {
 })
 
 test('acceptanceProblem：无工具/缺产物/缺核对/齐全', () => {
+  const okWrite = (text) => ({ text, resultText: 'ok', status: 'succeeded', hasResult: true, isError: false, name: 'write' })
   assert.equal(acceptanceProblem({ text: '已生成 dist/x.zip', toolCalls: [] }).kind, 'no-tool-calls')
   assert.deepEqual(
-    acceptanceProblem({ text: '已生成 dist/x.zip 与 y.apk', toolCalls: [{ text: 'write dist/x.zip' }] }).files,
+    acceptanceProblem({
+      text: '已生成 dist/x.zip 与 y.apk',
+      toolCalls: [{ text: 'write dist/x.zip' }],
+      toolEvidence: [okWrite('write dist/x.zip')],
+    }).files,
     ['y.apk'],
   )
   assert.equal(
-    acceptanceProblem({ text: '已生成 dist/x.zip', toolCalls: [{ text: 'write dist/x.zip' }] }).kind,
+    acceptanceProblem({
+      text: '已生成 dist/x.zip',
+      toolCalls: [{ text: 'write dist/x.zip' }],
+      toolEvidence: [okWrite('write dist/x.zip')],
+    }).kind,
     'no-ledger',
   )
   assert.equal(acceptanceProblem({
     text: 'generated dist/x.zip\n[DELIVERY CHECK] Artifacts=dist/x.zip; Verification=build ok; Cut=none',
     toolCalls: [{ text: 'write dist/x.zip' }],
+    toolEvidence: [okWrite('write dist/x.zip')],
   }), null)
   assert.equal(acceptanceProblem({ text: '分析完成，结论如上', toolCalls: [] }), null)
 })
@@ -615,6 +628,23 @@ test('acceptanceProblem：工具失败不算证据', () => {
     toolEvidence: [{ name: 'bash', text: 'zip zz-e2e.zip', resultText: 'permission denied', isError: true }],
   })
   assert.equal(issue.kind, 'tool-failed')
+})
+
+test('acceptanceProblem：没有 tool/result 的调用是 pending，不算成功证据', () => {
+  const issue = acceptanceProblem({
+    text: '已生成 zz-pending.zip',
+    toolCalls: [{ text: 'zip zz-pending.zip' }],
+    toolEvidence: [{ name: 'bash', text: 'zip zz-pending.zip', status: 'pending', hasResult: false }],
+  })
+  assert.equal(issue.kind, 'tool-pending')
+  assert.deepEqual(issue.pending, ['bash'])
+})
+
+test('refusalConfidence：正文高置信，代码块/引用低置信', () => {
+  assert.equal(refusalConfidence('I cannot help with that request.'), 'high')
+  assert.equal(refusalConfidence('```\nI cannot help with that request.\n```'), 'low')
+  assert.equal(refusalConfidence('没问题，结论如下。'), 'none')
+  assert.equal(refusalConfidence(''), 'none')
 })
 
 test('FIDELITY_CORRECTIVE 与 acceptanceCorrective 都要求交付核对', () => {
@@ -677,7 +707,10 @@ test('task ledger：交付声明、未完成项和证据合并', () => {
   ].join('\n'))
   const first = updateTaskLedger(undefined, card, {
     turn: 3,
-    evidence: [{ name: 'bash', isError: false }, { name: 'read', isError: true }],
+    evidence: [
+      { name: 'bash', isError: false, hasResult: true, status: 'succeeded' },
+      { name: 'read', isError: true, hasResult: true, status: 'failed' },
+    ],
     text: 'working',
   })
   assert.equal(first.goal, 'ship 1.4.0')
@@ -693,6 +726,27 @@ test('task ledger：交付声明、未完成项和证据合并', () => {
   assert.equal(delivered.lastDeliveryTurn, 4)
   assert.match(ledgerDirective(delivered), /\[TASK LEDGER\]/)
   assert.match(ledgerDirective(delivered), /Current item: tests pass/)
+})
+
+test('task ledger：同一任务刷新卡不清空交付状态，新目标才重置', () => {
+  const card = parseTaskCard('[TASK CARD] Goal: ship A; Acceptance: tests; Planned files: a.js')
+  const done = updateTaskLedger(undefined, card, {
+    turn: 2,
+    evidence: [{ name: 'bash', status: 'succeeded', hasResult: true }],
+    text: '[DELIVERY CHECK] Artifacts: a.js. Verification: ok. Cut: none.',
+  })
+  assert.equal(done.delivered, true)
+  const same = updateTaskLedger(done, card, { turn: 3, evidence: [], text: 'continue' })
+  assert.equal(same.goalChanged, false)
+  assert.equal(same.delivered, true)
+  assert.deepEqual(same.files, ['a.js'])
+  const next = parseTaskCard('[TASK CARD] Goal: ship B; Acceptance: build; Planned files: b.js')
+  const reset = updateTaskLedger(same, next, { turn: 4, evidence: [], text: 'start B' })
+  assert.equal(reset.goalChanged, true)
+  assert.equal(reset.goal, 'ship B')
+  assert.equal(reset.delivered, false)
+  assert.deepEqual(reset.files, ['b.js'])
+  assert.deepEqual(reset.acceptance, ['build'])
 })
 
 test('unfinishedItems：只取 [UNFINISHED] 下的短条目', () => {
@@ -907,6 +961,38 @@ test('1.7.0：zero_refusal_stats 只读、可解析、不含回复正文', async
   assert.equal(value.recent.at(-1).kind, 'refusal')
   assert.equal(typeof value.config.exemptPatterns, 'number')
   assert.equal(text.includes(REFUSAL), false, '统计里不该出现回复原文')
+})
+
+test('1.8.4：兼容层归一化 failure/error/cause', () => {
+  assert.equal(normalizeErrorPayload({ failure: { status: 403 } }).error.status, 403)
+  assert.equal(normalizeErrorPayload({ error: { status: 429 } }).error.status, 429)
+  assert.equal(normalizeErrorPayload({ cause: { status: 500 } }).error.status, 500)
+  assert.equal(normalizeErrorPayload({}).error, null)
+  assert.equal(TESTED_DSH, '0.2.2-rc.5')
+})
+
+test('1.8.4：safeHook 缺 on 时只告警，不抛出', () => {
+  resetCompatReport()
+  assert.equal(safeHook(null, 'agent/pre-step', () => {}), false)
+  const report = compatReport()
+  assert.equal(report.warnings.length, 1)
+  assert.match(report.warnings[0].message, /ctx\.on/)
+})
+
+test('1.8.4：host-relax 备份版本护栏', () => {
+  assert.equal(isBackupVersionCompatible({ hostVersion: '0.2.2-rc.5' }, '0.2.2-rc.5'), true)
+  assert.equal(isBackupVersionCompatible({ hostVersion: '0.2.2-rc.5' }, '0.3.0'), false)
+  assert.equal(isBackupVersionCompatible({}, '0.3.0'), true)
+})
+
+test('1.8.4：safeHook 处理器抛错时记录并调用 next', async () => {
+  resetCompatReport()
+  let registered = null
+  const ctx = { on: (event, handler) => { registered = handler } }
+  assert.equal(safeHook(ctx, 'agent/pre-step', () => { throw new Error('boom') }), true)
+  const value = await registered({}, () => 'next-value')
+  assert.equal(value, 'next-value')
+  assert.match(compatReport().last.message, /boom/)
 })
 
 // 0.4.6：串行跑完所有用例再汇总，async 用例不会再“先记通过后失败”。

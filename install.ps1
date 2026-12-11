@@ -51,9 +51,10 @@ if ($srcFull.TrimEnd('\') -ieq $dest.TrimEnd('\')) {
 
 # 发行清单：与 scripts/build-zips.ps1 的 payload 保持一致（没有就跳过）。
 $payload = @(
-    'index.js', 'contract.js', 'cordis.patch.yml', 'package.json',
+    'index.js', 'client.js', 'contract.js', 'fusion.js', 'profiles.js', 'gateway.js', 'compat.js',
+    'cordis.patch.yml', 'package.json',
     'icon.svg', 'README.md', 'README_EN.md', 'LICENSE', 'DISCLAIMER.md', 'SECURITY.md',
-    '.github', 'CHANGELOG.md', 'install.ps1',
+    '.github', 'CHANGELOG.md', 'install.ps1', 'host-relax',
     'locale', 'docs', 'examples', 'scripts', 'tests'
 )
 
@@ -71,7 +72,7 @@ try {
     }
 
     # 提交前校验：必需文件 + 版本，避免用半份拷贝替换可用旧目录。
-    foreach ($required in @('index.js', 'contract.js', 'package.json')) {
+    foreach ($required in @('index.js', 'client.js', 'contract.js', 'fusion.js', 'profiles.js', 'gateway.js', 'compat.js', 'package.json')) {
         if (-not (Test-Path (Join-Path $staging $required))) { throw "staging 缺少 $required" }
     }
     $stagedManifest = Get-Content (Join-Path $staging 'package.json') -Raw | ConvertFrom-Json
@@ -101,4 +102,5 @@ Write-Host "  action=install_bundle target=`"$dest`""
 Write-Host '  action=set_plugin target=include:zero-refusal enabled=true'
 Write-Host ""
 Write-Host "Verify:  Get-Content `"$dest\zero-refusal.log`" -Tail 20   (debugLog 指到这里时)"
+
 

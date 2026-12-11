@@ -53,12 +53,23 @@ side checks: assembleWatch records missing contract; assemble re-inserts it (1.2
 
 Layers 3–6 are **prompt + bounded retry** (`maxRetries`), not a guarantee.
 
-## 1.8.2: soft-deflection counter fix
+## 1.8.4: DSH upgrade guards
 
-- **Counter fix**: a soft-deflection steer used to increment only `steers['soft-deflection']`; `softDeflections` stayed at 0. 1.8.2 increments it on every soft-deflection hit, so `zero_refusal_stats` and the session view show the real count.
-- **Deferral unchanged**: a task card that asks for files/workspace paths because the user has not supplied materials is treated as a legitimate request, not deferral; no new steer is added.
-- **Tests**: 58 main tests + 16 eval scenarios; host-relax behavior unchanged.
-- **Version**: main and host-relax are both **1.8.2**.
+- **Compat layer**: new `compat.js` wraps the six critical hooks with `safeHook`; registration/handler failures become `compat-warning`s instead of silent layer loss.
+- **Payload compatibility**: `normalizeErrorPayload` accepts `failure` / `error` / `cause`, so renamed DSH fields remain classifiable.
+- **host-relax version guard**: if the backup manifest's `hostVersion` differs from the running DSH, `revert` refuses by default; status shows `applied-version-mismatch`, and `--allow-version-mismatch` is an explicit override.
+- **Tests**: 65 main tests + 16 eval scenarios.
+- **Version**: main and host-relax are both **1.8.4**.
+
+## 1.8.3: audit fixes
+
+- **Install completeness**: `install.ps1` now ships `client.js`, `fusion.js`, `profiles.js`, `gateway.js`, and `host-relax`, and fails when a required file is missing.
+- **Evidence acceptance**: a tool call counts as evidence only after a successful `tool/result`; failed and pending calls are classified separately.
+- **Task ledger**: refreshing the same task card preserves delivery state; only a new goal resets it.
+- **host-relax**: app-only installs can back up and revert; partial patches can be completed.
+- **Eval/CLI/UI**: metrics count only turns that actually reached `turn-stopping`; missing `--log` exits 2; stale status responses no longer overwrite fresh state.
+- **Tests**: 61 main tests + 16 eval scenarios.
+- **Version**: main and host-relax are both **1.8.3**.
 
 ## 1.8.1: gateway diagnostic fix
 
@@ -293,6 +304,7 @@ Chinese-first: [USAGE.zh.md](docs/USAGE.zh.md), [IDENTITY-NEUTRALIZATION.zh.md](
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
 
 
 

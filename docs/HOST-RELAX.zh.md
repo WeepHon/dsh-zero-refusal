@@ -1,6 +1,6 @@
-# 宿主补丁包 host-relax 1.8.2
+# 宿主补丁包 host-relax 1.8.4
 
-> 版本规则：host-relax 与主包同版本，当前主包 `1.8.2`，host-relax 也是 `1.8.2`。
+> 版本规则：host-relax 与主包同版本，当前主包 `1.8.4`，host-relax 也是 `1.8.4`。
 > host-relax 是独立包；主包只显示只读状态，不提供 apply/revert 按钮。改的是宿主 `app.asar`，不是 profile 的 read 上限。
 
 ## 能做什么
@@ -89,7 +89,7 @@ $node = "C:\Users\<你>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\
 
 ## 回滚 / 救砖
 
-1. 正常：`restore --yes`（先校验 sha256）或 `revert --yes`。
+1. 正常：`restore --yes`（先校验 sha256）或 `revert --yes`。1.8.4 起会比对备份 `hostVersion` 与当前 DSH：不一致默认拒绝，避免旧备份覆盖新宿主；确认后才加 `--allow-version-mismatch`。
 2. DSH 打不开：把 `resources\app` 改名，把 `app.asar.host-relax.bak` 改回 `app.asar`。
 3. 权限块：删 `cordis.patch.yml` 里 `dsh-zero-refusal-host-relax-permissions` 标记段。
 4. 详细步骤见 [RESTORE-AI.md](../host-relax/RESTORE-AI.md)。
@@ -107,6 +107,9 @@ $node = "C:\Users\<你>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\
 - 从 1.4.0 升 1.4.1：重装主包；`host-relax` 也同步为 1.4.1。旧 manifest 会保留，apply 会重新备份。
 - 从 1.3.x/1.2.x：如果之前应用过 1.4.1 之前的引擎，先 `revert --yes`（或手动按 `RESTORE-AI.md`），再装 1.4.1；不要两个版本叠着 apply。
 - 1.1 的 `host-relax.ps1`/read-caps 标记块已废弃；如果 profile 还有 `# >>> dsh-zero-refusal-host-relax >>>`，按 `RESTORE-AI.md` 删掉。
+
+
+
 
 
 
