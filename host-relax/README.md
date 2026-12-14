@@ -1,8 +1,12 @@
-# dsh-zero-refusal-host-relax 1.8.4
+# dsh-zero-refusal-host-relax 1.8.8
 
 危险能力独立包：默认不安装、安装后默认不应用；所有动作都要显式执行。主包 `dsh-zero-refusal` 不碰宿主文件。
 
-版本规则：host-relax 的版本号跟随主包；当前与主包同为 **1.8.4**。
+版本规则：host-relax 的版本号跟随主包；当前与主包同为 **1.8.8**。
+
+> **1.8.7 备份**：每次 apply 前把原始 `app.asar` 复制到按时间命名的归档目录，文件名含 UTC 时间和 sha256 前缀，绝不覆盖旧归档；`backups --json` 可查看完整列表。归档目录：`C:\Users\<你>\.dsh\backups\zero-refusal-host-relax\host-patches\asar\`。
+
+> **1.8.6 修复**：旧版补丁替换串末尾的 `// [host-relax]` 会注释掉后面的逗号/大括号，导致 DSH 启动时报 `SyntaxError`。本版已删除行内注释，并在 apply 交换 staging 前对改过的 JS 跑 `node --check`；任一文件失败就停止写入，宿主保持 `sealed`。
 
 ## 能做什么
 
@@ -18,7 +22,7 @@
 
 ## 先决条件
 
-- Windows、DSH Desktop 0.2.2-rc.5（其他版本先跑 `check`，锚点可能变化）。
+- Windows、DSH Desktop `0.2.2-rc.5` 或 `0.3.0-rc.2`（其他版本先跑 `check`，锚点可能变化）。
 - 用 DSH 附带的 Node 运行 CLI，例如：
   `C:\Users\<你>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`
 - **完全退出 DeepSeek Harness** 再 `apply` / `revert`；`status` / `check` / `verify` 可以随时跑。
@@ -61,7 +65,8 @@ $node = "C:\Users\<你>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\
 `apply` 成功会写：
 
 - `resources/app`：解包并打好补丁的宿主目录；
-- `resources/app.asar.host-relax.bak`：原归档；
+- `resources/app.asar.host-relax.bak`：原归档（快回滚备份）；
+- `~/.dsh/backups/zero-refusal-host-relax/host-patches/asar/`：每次 apply 前复制的按时间命名的归档（1.8.7 起，永不覆盖）；
 - `~/.dsh/backups/zero-refusal-host-relax/host-patches/manifest.json`：版本、补丁清单、原 asar sha256、备份路径、历史。
 
 ## 补丁清单
@@ -99,7 +104,8 @@ $node = "C:\Users\<你>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\
 - 宿主升级会覆盖 `app.asar`；升级前先 `revert`，升级后重新 `check`/`apply`。**不要**用旧 `app.asar.host-relax.bak` 去还原新版本 DSH；版本不一致时 CLI 会拒绝。
 - `apply` 会先做 staging；但交换阶段仍可能因为 DSH 未完全退出/权限不足失败，失败会回滚。
 - 权限包会把审批默认设为 never、沙箱默认设为 danger-full-access；这是高风险配置，只建议在隔离环境/测试账号使用。
-- 兼容性只对 `0.2.2-rc.5` 做过锚点验证；其他版本必须加 `--force` 才能继续，并自行承担锚点错位风险。
+- 兼容性只对 `0.2.2-rc.5` 与 `0.3.0-rc.2` 做过锚点验证；其他版本必须加 `--force` 才能继续，并自行承担锚点错位风险。
+
 
 
 

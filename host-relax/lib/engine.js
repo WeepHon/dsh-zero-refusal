@@ -7,15 +7,16 @@ import { fileURLToPath } from 'node:url'
 import { openAsar, closeAsar, walkAsar, readAsarFile, extractAsar } from './asar.js'
 import { CORE_PATCHES } from './patches.js'
 
-const TOOL_VERSION = '1.8.4'
+const TOOL_VERSION = '1.8.8'
 
 /** 备份 manifest 的 hostVersion 是否适用于当前宿主；缺字段时保守放行（旧备份兼容）。 */
 export function isBackupVersionCompatible(manifest, hostVersion) {
   if (!manifest?.hostVersion || !hostVersion) return true
   return manifest.hostVersion === hostVersion
 }
-const SUPPORTED_HOSTS = ['0.2.2-rc.5']
+const SUPPORTED_HOSTS = ['0.2.2-rc.5', '0.3.0-rc.2']
 const BACKUP_DIR = path.join(os.homedir(), '.dsh', 'backups', 'zero-refusal-host-relax', 'host-patches')
+const ASAR_ARCHIVE_DIR = path.join(BACKUP_DIR, 'asar')
 const MIN_FREE_BYTES = 768 * 1024 * 1024
 const PATCH_MARKER = '[host-relax]'
 const AUTO_RESTORE_FILE = path.join(BACKUP_DIR, 'pending-startup-revert.json')
@@ -81,6 +82,52 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
 }
 
+/**
+ * 每次 apply 前把原始 app.asar 复制到按时间命名的归档目录。
+ * 归档只增不改：文件名含 UTC 时间和 sha256 前缀，绝不覆盖已有文件；
+ * 即使后续 apply/revert 误操作，历史原件仍然在。
+ */
+export function archiveAsarBackup(paths, hostVersion) {
+  if (!paths?.asar || !fs.existsSync(paths.asar)) return null
+  ensureDir(ASAR_ARCHIVE_DIR)
+  const sha = sha256File(paths.asar)
+  if (!sha) throw new Error('无法计算 app.asar 的 sha256，未创建归档备份')
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19)
+  const base = `app-asar-${stamp}-${sha.slice(0, 8)}`
+  let file = path.join(ASAR_ARCHIVE_DIR, `${base}.bak`)
+  let seq = 2
+  while (fs.existsSync(file)) {
+    file = path.join(ASAR_ARCHIVE_DIR, `${base}-${seq}.bak`)
+    seq += 1
+  }
+  fs.copyFileSync(paths.asar, file)
+  const copiedSha = sha256File(file)
+  if (copiedSha !== sha) {
+    try { fs.rmSync(file, { force: true }) } catch { /* ignore */ }
+    throw new Error('归档备份校验失败：复制后的 sha256 与源文件不一致')
+  }
+  return {
+    file,
+    sha256: sha,
+    size: fs.statSync(file).size,
+    hostVersion: hostVersion ?? null,
+    createdAt: new Date().toISOString(),
+  }
+}
+
+/** 已归档的 app.asar 备份，按文件名（时间）倒序。 */
+export function listAsarArchives() {
+  if (!fs.existsSync(ASAR_ARCHIVE_DIR)) return []
+  return fs.readdirSync(ASAR_ARCHIVE_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.bak'))
+    .map((entry) => {
+      const file = path.join(ASAR_ARCHIVE_DIR, entry.name)
+      const stat = fs.statSync(file)
+      return { file, name: entry.name, size: stat.size, mtime: stat.mtime.toISOString() }
+    })
+    .sort((a, b) => b.name.localeCompare(a.name))
+}
+
 function writeJson(file, value) {
   ensureDir(path.dirname(file))
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n', 'utf8')
@@ -132,14 +179,35 @@ function locate(paths, pkg, rel) {
   throw new Error(`宿主内找不到包 ${pkg}/${rel.join('/')}`)
 }
 
-function replacementPresent(text, replacement) {
-  return text.includes(replacement.replace)
+function replacementVariants(item) {
+  const variants = [{ find: item.find, replace: item.replace }]
+  if (Array.isArray(item.alternatives)) {
+    for (const alt of item.alternatives) {
+      if (alt && typeof alt.find === 'string' && typeof alt.replace === 'string' && alt.find !== '') {
+        variants.push({ find: alt.find, replace: alt.replace })
+      }
+    }
+  }
+  return variants
+}
+
+/** 在一个 replacement 的主锚点与 alternatives 中找出当前文本对应的锚点。 */
+export function resolveReplacement(text, item) {
+  const variants = replacementVariants(item)
+  for (const variant of variants) {
+    if (text.includes(variant.replace)) return { applied: true, variant }
+  }
+  for (const variant of variants) {
+    if (text.includes(variant.find)) return { applied: false, variant }
+  }
+  return null
 }
 
 function textStatus(text, patch) {
   const total = patch.replacements.length
-  const replaces = patch.replacements.filter((item) => replacementPresent(text, item)).length
-  const finds = patch.replacements.filter((item) => text.includes(item.find)).length
+  const states = patch.replacements.map((item) => resolveReplacement(text, item))
+  const replaces = states.filter((state) => state?.applied === true).length
+  const finds = states.filter((state) => state !== null && state.applied === false).length
   if (replaces === total) return { status: 'applied', applied: replaces, finds, total }
   if (finds === total) return { status: 'ready', applied: replaces, finds, total }
   if (replaces > 0 || finds > 0) return { status: 'partial', applied: replaces, finds, total }
@@ -155,7 +223,7 @@ function patchReport(paths, patch) {
   const text = readHostFile(paths, target)
   const state = textStatus(text, patch)
   const missing = patch.replacements
-    .filter((item) => !replacementPresent(text, item))
+    .filter((item) => resolveReplacement(text, item) === null)
     .map((item) => item.find.slice(0, 80))
   return {
     id: patch.id,
@@ -168,7 +236,10 @@ function patchReport(paths, patch) {
     already: state.status === 'applied',
     replaced: state.applied,
     total: state.total,
-    applied: patch.replacements.filter((item) => replacementPresent(text, item)).map((item) => item.find.slice(0, 80)),
+    applied: patch.replacements
+      .map((item) => resolveReplacement(text, item))
+      .filter((state) => state?.applied === true)
+      .map((state) => state.variant.find.slice(0, 80)),
     missing,
   }
 }
@@ -258,17 +329,43 @@ export function preflightCore({ installDir, force = false, patchIds } = {}) {
   return { errors, warnings, freeBytes: free, running: isDshRunning(), checked }
 }
 
-function applyPatchText(base, patch) {
+export function applyPatchText(base, patch) {
   let out = base
   const applied = []
   const skipped = []
   for (const replacement of patch.replacements) {
-    if (replacementPresent(out, replacement)) continue
-    if (!out.includes(replacement.find)) { skipped.push(replacement.find.slice(0, 80)); continue }
-    out = out.split(replacement.find).join(replacement.replace)
-    applied.push(replacement.find.slice(0, 80))
+    const match = resolveReplacement(out, replacement)
+    if (match === null) { skipped.push(replacement.find.slice(0, 80)); continue }
+    if (match.applied) continue
+    out = out.split(match.variant.find).join(match.variant.replace)
+    applied.push(match.variant.find.slice(0, 80))
   }
   return { out, applied, skipped }
+}
+
+/**
+ * 补丁只做字符串替换，最容易犯的错是“注释吃掉后面的逗号/大括号”。
+ * 在交换 staging 之前，用当前 Node 对每个改过的 JS 做一次语法检查；
+ * 任一文件 parse 失败就不写宿主，保持 sealed。
+ */
+function validateChangedJavaScript(files) {
+  const failures = []
+  for (const file of files) {
+    if (!/\.(?:js|mjs|cjs)$/i.test(file)) continue
+    try {
+      execFileSync(process.execPath, ['--check', file], {
+        windowsHide: true,
+        timeout: 30000,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      })
+    } catch (error) {
+      const detail = (error.stderr ?? error.message ?? '').toString().trim().slice(0, 1200)
+      failures.push(`${file}\n${detail}`)
+    }
+  }
+  if (failures.length) {
+    throw new Error(`补丁后语法校验失败，已停止写入：\n${failures.join('\n---\n')}`)
+  }
 }
 
 export function applyCore({ installDir, dryRun = false, force = false, patchIds } = {}) {
@@ -297,11 +394,13 @@ export function applyCore({ installDir, dryRun = false, force = false, patchIds 
   const appOnly = originalAppExists && !fs.existsSync(paths.asar)
   const appBackup = appOnly ? path.join(paths.resources, `app.host-relax-original-${stamp}`) : null
   const written = []
+  const changedFiles = new Set()
   const skipped = []
   const warnings = [...preflight.warnings]
   let bakMoved = false
   let appMoved = false
   let swapped = false
+  let archive = null
   try {
     if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true })
     if (originalAppExists) {
@@ -335,8 +434,18 @@ export function applyCore({ installDir, dryRun = false, force = false, patchIds 
       }
       if (result.out !== before) {
         fs.writeFileSync(file, result.out, 'utf8')
+        changedFiles.add(file)
         written.push(item.id)
       }
+    }
+
+    // 1.8.6：字符串补丁最容易把逗号/大括号注释掉；先做语法检查，再碰宿主。
+    validateChangedJavaScript([...changedFiles])
+
+    // 归档必须在交换前：这是原始 app.asar 唯一一次“还没被动过”的时机。
+    if (fs.existsSync(paths.asar)) {
+      archive = archiveAsarBackup(paths, checked.hostVersion)
+      warnings.push(`已归档原始 app.asar：${archive.file}`)
     }
 
     // 所有文件都先写到 staging，最后才做三步交换；任何一步失败都回滚。
@@ -379,6 +488,8 @@ export function applyCore({ installDir, dryRun = false, force = false, patchIds 
     originalAsarSha256: originalAsarSha,
     backup: fs.existsSync(paths.bak) ? paths.bak : null,
     originalAsar: paths.bak,
+    archive,
+    archiveDir: ASAR_ARCHIVE_DIR,
     backupApp: appBackup && fs.existsSync(appBackup) ? appBackup : null,
     appOnly,
   }
@@ -401,6 +512,8 @@ export function applyCore({ installDir, dryRun = false, force = false, patchIds 
     manifest: paths.manifest,
     backup: manifest.backup,
     backupApp: manifest.backupApp,
+    archive: manifest.archive ?? null,
+    archiveDir: ASAR_ARCHIVE_DIR,
     requiresRestart: true,
   }
 }
@@ -429,6 +542,8 @@ export function backupSummary(paths, { verify = false } = {}) {
     patches: Array.isArray(latest.patches) ? latest.patches.length : 0,
     backup: paths.bak,
     backupApp: latest.backupApp ?? null,
+    archive: latest.archive ?? null,
+    archiveDir: ASAR_ARCHIVE_DIR,
     appOnly: latest.appOnly === true,
     sha256: latest.originalAsarSha256 ?? null,
     shaMatch,
@@ -468,6 +583,8 @@ export function listBackupsCore({ installDir } = {}) {
     manifest: paths.manifest,
     latest: manifest?.latest ?? null,
     backups: Array.isArray(manifest?.backups) ? manifest.backups : [],
+    archiveDir: ASAR_ARCHIVE_DIR,
+    archives: listAsarArchives(),
     current: backupSummary(paths, { verify: true }),
   }
 }
@@ -563,6 +680,8 @@ export function statusCore({ installDir } = {}) {
     partial: checked.patches.filter((item) => item.status === 'partial').map((item) => item.id),
     missing: checked.patches.filter((item) => item.status === 'missing' && item.required).map((item) => item.id),
     backup: installed ? backupSummary(paths, { verify: true }) : null,
+    archiveDir: ASAR_ARCHIVE_DIR,
+    archives: listAsarArchives(),
     patches: checked.patches.map(({ target, applied, missing, ...rest }) => rest),
   }
 }

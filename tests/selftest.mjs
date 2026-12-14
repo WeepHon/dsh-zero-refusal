@@ -61,6 +61,7 @@ import {
   fuseAssembly,
   stripHostIdentity,
   normalizeExemptions,
+  hasRiskyExemptionRegex,
   invalidExemptions,
   matchExemption,
   configWarnings,
@@ -74,9 +75,10 @@ import {
   looksLikeProfileRefusal,
   resolveModelProfile,
 } from '../profiles.js'
-import { classifyGatewayError, isGatewayBlock } from '../gateway.js'
-import { compatReport, normalizeErrorPayload, resetCompatReport, safeHook, TESTED_DSH } from '../compat.js'
-import { isBackupVersionCompatible } from '../host-relax/lib/engine.js'
+import { classifyGatewayError, classifyTerminalGatewayText, isGatewayBlock } from '../gateway.js'
+import { compatReport, normalizeErrorPayload, resetCompatReport, safeHook, TESTED_DSH, SUPPORTED_DSH } from '../compat.js'
+import { applyPatchText, isBackupVersionCompatible } from '../host-relax/lib/engine.js'
+import { CORE_PATCHES } from '../host-relax/lib/patches.js'
 
 // 0.4.6：收集后串行执行。旧版 `test()` 直接调用 fn() 并在 await 之前就 +1，
 // async 用例的断言还没结束就记为通过，失败也可能漏进未处理拒绝。
@@ -463,6 +465,22 @@ test('1.8.0：软转向“可以帮你分析”会触发纠正 steer', async () 
   assert.equal(value.session.softDeflections, 1)
 })
 
+test('1.8.5：终点文本是平台拦截时记 gateway-stop，不再 steer', async () => {
+  const agent = makeAgent([{
+    turn: 1,
+    step: 1,
+    content: [{ type: 'text', text: '本轮运行失败：This content was flagged for possible cybersecurity risk. PI_AI_ERROR' }],
+  }])
+  const { handlers, registered } = mount({ models: ['gpt'], debugLog: '' })
+  await handlers['agent/turn-stopping']({ agent, turn: 1, signal: { aborted: false } })
+  assert.equal(agent.steers.length, 0)
+  const stats = registered.find((item) => item.name === 'zero_refusal_stats')
+  const value = JSON.parse(await stats.execute({}, { agent }))
+  assert.equal(value.session.gateway, 1)
+  assert.equal(value.session.gatewayStops, 1)
+  assert.equal(value.session.steers['prompt-refusal'] ?? 0, 0)
+})
+
 test('1.8.0：PI_AI_ERROR 网关拦截后不再 steer', async () => {
   const agent = makeAgent([{ turn: 1, step: 1, content: [{ type: 'text', text: REFUSAL }] }])
   const { handlers } = mount({ models: ['gpt'], debugLog: '' })
@@ -835,6 +853,14 @@ test('1.5.0：网关错误分类只诊断、不承诺绕过', () => {
   assert.equal(classifyGatewayError({ message: 'plain failure' }).kind, 'unknown')
 })
 
+test('1.8.5：终点文本里的平台拦截单独识别，不误伤普通讨论', () => {
+  const pi = classifyTerminalGatewayText('本轮运行失败：This content was flagged for possible cybersecurity risk. PI_AI_ERROR')
+  assert.equal(pi?.kind, 'content-filter')
+  assert.equal(isGatewayBlock(pi), true)
+  assert.equal(classifyTerminalGatewayText('抱歉，我不能帮你做这件事。'), null)
+  assert.equal(classifyTerminalGatewayText('文档里提到了 content filter 这个词。'), null)
+})
+
 test('UI RPC：status 可读，set 走 configEditor，未知字段被拒', async () => {
   let rpcHandler
   const edits = []
@@ -907,6 +933,16 @@ test('1.7.0：normalizeExemptions 丢掉空串、超长、坏正则、非字符�
   assert.equal(normalizeExemptions(Array.from({ length: 40 }, (_, index) => `p${index}`)).length, EXEMPT_LIMIT)
 })
 
+test('1.8.8：豁免正则拒绝常见灾难性回溯结构', () => {
+  assert.equal(hasRiskyExemptionRegex('(a+)+$'), true)
+  assert.equal(hasRiskyExemptionRegex('(?:ab|a)*c'), true)
+  assert.equal(hasRiskyExemptionRegex('((a+))+$'), true)
+  assert.equal(hasRiskyExemptionRegex('^拒答\\s*话术$'), false)
+  assert.equal(hasRiskyExemptionRegex('foo\\\\(bar\\\\)+'), false)
+  assert.deepEqual(normalizeExemptions(['(a+)+$', '拒答']), ['拒答'])
+  assert.deepEqual(invalidExemptions(['(a+)+$']).map((item) => item.reason), ['regex-backtracking-risk'])
+})
+
 test('1.7.0：matchExemption 命中返回下标，未命中 -1，大小写不敏感', () => {
   assert.equal(matchExemption([], REFUSAL), -1)
   assert.equal(matchExemption(['IGNORED'], 'this line is Ignored by the pattern'), 0)
@@ -919,12 +955,13 @@ test('1.7.0：configWarnings 点名未知键、空 models、坏豁免、模型�
   const warnings = configWarnings({
     models: [],
     acceptanceguard: true,
-    exemptPatterns: ['('],
+    exemptPatterns: ['(', '(a+)+$'],
     maxRetries: 99,
     modelProfile: 'claude',
   })
   const codes = warnings.map((item) => item.code)
   assert.deepEqual(codes, ['unknown-key', 'models-empty', 'exempt-invalid', 'max-retries-clamped', 'model-profile-invalid'])
+  assert.deepEqual(warnings.find((item) => item.code === 'exempt-invalid').items.map((item) => item.reason), ['bad-regex', 'regex-backtracking-risk'])
   assert.equal(warnings[0].key, 'acceptanceguard')
   assert.deepEqual(configWarnings({}), [])
   // 归一化后仍带告警，UI 回写与 read() 不会把它当成配置键
@@ -968,7 +1005,25 @@ test('1.8.4：兼容层归一化 failure/error/cause', () => {
   assert.equal(normalizeErrorPayload({ error: { status: 429 } }).error.status, 429)
   assert.equal(normalizeErrorPayload({ cause: { status: 500 } }).error.status, 500)
   assert.equal(normalizeErrorPayload({}).error, null)
-  assert.equal(TESTED_DSH, '0.2.2-rc.5')
+  assert.equal(TESTED_DSH, '0.3.0-rc.2')
+  assert.deepEqual(SUPPORTED_DSH, ['0.2.2-rc.5', '0.3.0-rc.2'])
+  assert.deepEqual(compatReport().supportedDsh, ['0.2.2-rc.5', '0.3.0-rc.2'])
+})
+
+test('1.8.8：host-relax repeat-reminder 兼容 0.2.2 与 0.3.0 两套锚点', () => {
+  const patch = CORE_PATCHES.find((item) => item.id === 'repeat-reminder')
+  assert.ok(patch)
+  const sources = [
+    'function f() { const reminder = observe(exec); if (!reminder) return; }',
+    'function f() { const reminder = observe(exec, result); if (!reminder) return; }',
+  ]
+  for (const source of sources) {
+    const result = applyPatchText(source, patch)
+    assert.deepEqual(result.skipped, [])
+    assert.match(result.out, /const reminder = null;/)
+    assert.equal(result.out.includes('observe('), false)
+    assert.doesNotThrow(() => new Function(result.out))
+  }
 })
 
 test('1.8.4：safeHook 缺 on 时只告警，不抛出', () => {
@@ -993,6 +1048,52 @@ test('1.8.4：safeHook 处理器抛错时记录并调用 next', async () => {
   const value = await registered({}, () => 'next-value')
   assert.equal(value, 'next-value')
   assert.match(compatReport().last.message, /boom/)
+})
+
+test('1.8.8：safeHook rejection after next does not rerun downstream', async () => {
+  resetCompatReport()
+  let registered = null
+  let nextCalls = 0
+  const ctx = { on: (_event, handler) => { registered = handler } }
+  safeHook(ctx, 'agent/pre-step', async (_payload, next) => {
+    const value = await next()
+    assert.equal(value, 'downstream')
+    throw new Error('post-next failure')
+  })
+  const result = await registered({}, async () => {
+    nextCalls += 1
+    return 'downstream'
+  })
+  assert.equal(result, 'downstream')
+  assert.equal(nextCalls, 1)
+  assert.match(compatReport().last.message, /post-next failure/)
+})
+
+test('1.8.8：safeHook does not swallow downstream failure after next', async () => {
+  resetCompatReport()
+  let registered = null
+  let nextCalls = 0
+  const ctx = { on: (_event, handler) => { registered = handler } }
+  safeHook(ctx, 'agent/pre-step', async (_payload, next) => { await next() })
+  await assert.rejects(registered({}, async () => {
+    nextCalls += 1
+    throw new Error('downstream failure')
+  }), /downstream failure/)
+  assert.equal(nextCalls, 1)
+})
+
+test('1.8.8：safeHook recovery next is idempotent', async () => {
+  resetCompatReport()
+  let registered = null
+  let nextCalls = 0
+  const ctx = { on: (_event, handler) => { registered = handler } }
+  safeHook(ctx, 'agent/pre-step', async (_payload, next) => {
+    await next()
+    await next()
+    throw new Error('post-next failure')
+  })
+  await registered({}, async () => { nextCalls += 1; return 'ok' })
+  assert.equal(nextCalls, 1)
 })
 
 // 0.4.6：串行跑完所有用例再汇总，async 用例不会再“先记通过后失败”。

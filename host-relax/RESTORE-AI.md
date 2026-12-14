@@ -1,9 +1,11 @@
-# host-relax 1.8.4 回滚说明（给 AI Agent 的恢复手册）
+# host-relax 1.8.8 回滚说明（给 AI Agent 的恢复手册）
 
 > 目标：即使 DSH 打不开、原操作者不在，另一个 AI Agent 也能把宿主补丁和权限块恢复掉。
 > 先读完整份，再动手；不要凭记忆猜路径。
 >
-> **1.8.4 版本护栏**：如果 `manifest.json` 的 `hostVersion` 与当前 DSH 版本不一致，不要用 `.bak` 还原——旧 asar 会覆盖新宿主。先重装当前 DSH，再重新 apply。CLI `revert` 默认会拒绝这种回滚，只有确认后才加 `--allow-version-mismatch`。
+> **归档功能（1.8.7 起）**：每次 apply 前原始 asar 的副本在 `~/.dsh/backups/zero-refusal-host-relax/host-patches/asar/`，文件名含 UTC 时间和 sha8，按时间排序。自动 revert 不碰这些归档；需要人工恢复时优先用它们，不要手工覆盖。
+>
+> **1.8.5 版本护栏**：如果 `manifest.json` 的 `hostVersion` 与当前 DSH 版本不一致，不要用 `.bak` 还原——旧 asar 会覆盖新宿主。先重装当前 DSH，再重新 apply。CLI `revert` 默认会拒绝这种回滚，只有确认后才加 `--allow-version-mismatch`。
 
 ## 0. 先判断是哪个版本
 
@@ -133,6 +135,7 @@ C:\Users\<用户名>\.dsh\profiles\desktop\cordis.patch.yml
 - read 上限回到 2000 行 / 50 KB。
 
 如果 `status` 仍显示 `applied-asar-renamed`，说明 `.bak` 还在或 `app` 还在，按第 3 步处理。
+
 
 
 

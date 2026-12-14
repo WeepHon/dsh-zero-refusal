@@ -258,6 +258,10 @@ function New-Stage([string]$stageName, [bool]$includeGitignore, [string[]]$Model
     if (Test-Path $p) { Remove-Item $p -Recurse -Force }
   }
 
+  # 嵌套目录（如 host-relax/.build-tmp）也要清掉，否则测试产物会进包。
+  Get-ChildItem -LiteralPath $stage -Directory -Recurse -Force -Filter '.build-tmp' -ErrorAction SilentlyContinue |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
   Set-PackageVariant $stage $Models
 
   $zipName = "$stageName.zip"
