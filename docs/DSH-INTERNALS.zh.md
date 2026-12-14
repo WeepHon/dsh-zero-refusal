@@ -247,7 +247,7 @@ d.end(buf)
 
 ## 10. 版本与漂移提醒
 
-本文对应的实现是 DSH 0.2.2-rc.5（`D:\DSH\resources\app.asar\dsh\package.json`）。DSH 升级后以下内容最可能变：
+本文对应的实现最初是 DSH 0.2.2-rc.5；1.8.8 起同时核对 0.3.0-rc.2（`dsh/package.json`、`dsh-agent-loop`、`dsh-system-prompt` 与 `dsh-repeat-tool-reminder` 的锚点）。DSH 升级后以下内容最可能变：
 
 - `section.text` 是否仍支持函数；
 - `agent/pre-step` / `agent/turn-stopping` 的 payload 字段；
