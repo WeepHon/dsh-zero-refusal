@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.8.8（2026-12-12）
+
+小更新：修复兼容层 waterfall 重复执行风险，拦截常见高回溯豁免正则，并适配 DSH 0.3.0-rc.2。
+
+- **safeHook**：对传入的 `next` 做单次保护。下游执行后若处理器在后处理阶段抛错，记录 `compat-warning` 并返回已有下游结果，不再重复运行下游；重复调用 `next()` 也只生效一次。
+- **正则配置**：豁免正则拒绝常见的“带分支/量词的组再重复”结构（例如 `(a+)+$`、`(?:ab|a)*c`）；`config-warning` 标记 `regex-backtracking-risk`。普通短豁免仍可用。
+- **DSH 0.3.0-rc.2 兼容**：`TESTED_DSH` 更新为 `0.3.0-rc.2`，`SUPPORTED_DSH` 同时列出 `0.2.2-rc.5`；`watchContract` 与 `dump_system_prompt` 调用 `systemPrompt.assemble` 时补传 `session`，兼容 0.3.0 的 section admission 与 session 上下文。
+- **host-relax 0.3.0 锚点**：`SUPPORTED_HOSTS` 加入 `0.3.0-rc.2`；`repeat-reminder` 支持 `observe(exec, result)` 新锚点（旧 `observe(exec)` 仍保留）；`0.3.0-rc.2` 解包目录检查 11/11 全部 `ready`。
+- **测试**：新增 safeHook 下游只执行一次、下游错误传播、高风险豁免正则、双锚点补丁用例；主包 72 项通过，host-relax selftest 与 patch-syntax 通过。
+- **版本**：主包与 host-relax 均为 **1.8.8**；host-relax 行为不变。
+
+## 1.8.7（2026-12-12）
+
+小更新：host-relax 每次 apply 前做按时间命名的归档备份，防止误操作覆盖旧备份；host-relax 同步版本号。
+
+- **归档备份**：`apply` 在交换 staging 前把原始 `app.asar` 复制到 `~/.dsh/backups/zero-refusal-host-relax/host-patches/asar/`，文件名格式 `app-asar-<UTC 时间>-<sha256 前 8 位>.bak`；同名已存在时追加 `-2` 序号，不覆盖任何旧归档。
+- **校验**：复制后重新计算 sha256，与源文件不一致立即删除归档并终止 apply；`backups --json` 和 `status --json` 返回按时间倒序的归档列表、目录和最新归档。
+- **双保险**：原有 `resources/app.asar.host-relax.bak` 快回滚备份保留；归档是额外保留的副本，不参与自动 revert，专用于误操作后人工恢复。
+- **当前备份**：已把现有原始 asar 归档为 `app-asar-2026-12-12_08-23-58-5ec8acd9.bak`（209083008 字节，sha256 `5ec8acd9e72b93b6680c953c1be44a729fd3a5170e472e8025690a1713d20f69`）。
+- **版本**：主包与 host-relax 均为 **1.8.7**。
+
+## 1.8.6（2026-12-12）
+
+小更新：修 host-relax 应用后 DSH 启动崩溃；host-relax 同步版本号。
+
+- **崩溃根因**：补丁 replacement 末尾追加的 `// [host-relax]` 行内注释吃掉了后面的逗号/大括号，导致 `includeHarnessIdentity`、`maxDepth` 等锚点改出的 JS 语法错误；DSH 启动时多个内置包报 `SyntaxError`。
+- **补丁修正**：删除所有会吞语法的行内注释；`identity-strip`、`subagent-depth` 等替换现在保持原逗号/大括号。
+- **写入前语法检查**：`applyCore` 在交换 staging 前，对每个改过的 `.js/.mjs/.cjs` 执行 `node --check`；任一文件失败就停止写入、清理 staging，宿主保持 `sealed`，不再出现“apply 成功但 DSH 打不开”。
+- **回归测试**：新增 `host-relax/tests/patch-syntax.mjs`，用最小片段断言补丁后仍是合法 JS；host-relax selftest 通过。
+- **恢复手册**：本轮已手工恢复 `app.asar`，host-relax 状态回到 `sealed`；升级后重新 `check/dry-run` 再 apply。
+- **版本**：主包与 host-relax 均为 **1.8.6**。
+
+## 1.8.5（2026-12-12）
+
+小更新：修“平台拦截藏在最后一条回复里，被当成普通完成”的漏判；host-relax 同步版本号。
+
+- **终点拦截识别**：新增 `classifyTerminalGatewayText`，只认 `PI_AI_ERROR`、`本轮运行失败 … 安全/风险`、`flagged for possible cybersecurity risk`、`Daybreak access` 等终止文本，避免把普通讨论中的“content filter”误判。
+- **不再白费 steer**：turn-stopping 先检查最后一条 assistant 文本；命中平台拦截就记 `gateway-stop`（`source: turn-stopping-text`），不进入拒答/拖延/验收重试，也不假装完成。
+- **统计**：`gatewayStops` 现在也会覆盖“文本里才暴露”的网关拦截。
+- **测试**：新增 1 项终点拦截用例（主包 67 项通过）。
+- **版本**：主包与 host-relax 均为 **1.8.5**。
+
 ## 1.8.4（2026-12-11）
 
 小更新：给 DSH 升级加兼容护栏；host-relax 同步版本号。

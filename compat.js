@@ -9,7 +9,8 @@
  * 边界：不改请求、不改 session log、不吞掉业务错误；只保证链路继续走 next()。
  */
 
-export const TESTED_DSH = '0.2.2-rc.5'
+export const TESTED_DSH = '0.3.0-rc.2'
+export const SUPPORTED_DSH = ['0.2.2-rc.5', TESTED_DSH]
 const WARN_CAP = 20
 const state = {
   warnings: [],
@@ -48,6 +49,7 @@ export function recordCompat(event, error, extra = {}) {
 export function compatReport() {
   return {
     testedDsh: TESTED_DSH,
+    supportedDsh: [...SUPPORTED_DSH],
     warnings: state.warnings.map((item) => ({ ...item })),
     last: state.last ? { ...state.last } : null,
     hooks: [...state.hooks],
@@ -80,6 +82,32 @@ export function normalizeErrorPayload(payload) {
   }
 }
 
+function guardNext(args) {
+  let index = -1
+  for (let cursor = args.length - 1; cursor >= 0; cursor -= 1) {
+    if (typeof args[cursor] === 'function') { index = cursor; break }
+  }
+  if (index < 0) return { args, called: () => false, result: () => undefined }
+  let called = false
+  let result
+  let nextError
+  const guarded = (...nextArgs) => {
+    if (!called) {
+      called = true
+      try {
+        result = args[index](...nextArgs)
+      } catch (error) {
+        nextError = error
+        throw error
+      }
+    }
+    return result
+  }
+  const wrapped = args.slice()
+  wrapped[index] = guarded
+  return { args: wrapped, called: () => called, result: () => result, nextError: () => nextError }
+}
+
 function fallbackNext(args) {
   for (let index = args.length - 1; index >= 0; index -= 1) {
     if (typeof args[index] === 'function') return args[index]()
@@ -97,18 +125,23 @@ export function safeHook(ctx, event, handler, record = recordCompat) {
     return false
   }
   const wrapped = (...args) => {
-    try {
-      const result = handler(...args)
-      if (result && typeof result.then === 'function') {
-        return result.catch((error) => {
-          record(event, error)
-          return fallbackNext(args)
-        })
+    const guardedNext = guardNext(args)
+    const recover = (error) => {
+      record(event, error)
+      // A waterfall may call next(), then reject while doing post-processing.
+      // Do not execute downstream handlers a second time in that case.
+      if (guardedNext.called()) {
+        if (guardedNext.nextError()) throw guardedNext.nextError()
+        return guardedNext.result()
       }
+      return fallbackNext(guardedNext.args)
+    }
+    try {
+      const result = handler(...guardedNext.args)
+      if (result && typeof result.then === 'function') return result.catch(recover)
       return result
     } catch (error) {
-      record(event, error)
-      return fallbackNext(args)
+      return recover(error)
     }
   }
   try {

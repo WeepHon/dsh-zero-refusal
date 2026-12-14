@@ -53,6 +53,38 @@ side checks: assembleWatch records missing contract; assemble re-inserts it (1.2
 
 Layers 3–6 are **prompt + bounded retry** (`maxRetries`), not a guarantee.
 
+## 1.8.8: hook recovery, exemption regex protection, DSH 0.3.0 support
+
+- `safeHook` makes `next()` idempotent, so a post-next handler failure cannot execute downstream handlers twice.
+- `exemptPatterns` rejects common repeated-group/backtracking shapes and reports `regex-backtracking-risk`; normal exemption patterns remain supported.
+- **DSH 0.3.0-rc.2 support**: `TESTED_DSH` is now `0.3.0-rc.2`; `SUPPORTED_DSH` still includes `0.2.2-rc.5`. The plugin passes `session` into `systemPrompt.assemble` for section admission and session context.
+- **host-relax 0.3.0 anchors**: `SUPPORTED_HOSTS` includes `0.3.0-rc.2`; `repeat-reminder` supports both `observe(exec)` and `observe(exec, result)`; `check` reports 11/11 `ready` on the extracted 0.3.0-rc.2 build.
+- Main selftest: 72 tests; host-relax selftest and patch-syntax checks pass.
+- Main and host-relax are both **1.8.8**; host-relax behavior is unchanged.
+
+## 1.8.7: host-relax archived backups
+
+- **Every apply**: before swapping staging, the original `app.asar` is copied to `~/.dsh/backups/zero-refusal-host-relax/host-patches/asar/` as `app-asar-<UTC time>-<sha8>.bak`; a duplicate name gets a numeric suffix, never overwriting an older archive.
+- **Verification**: the copy is re-hashed; a mismatch deletes the archive and aborts apply. `backups --json` and `status --json` return archives sorted newest first.
+- **Two layers**: the fast `resources/app.asar.host-relax.bak` rollback stays; archives are extra, not used by automatic revert, for manual recovery after a mistake.
+- **Version**: main and host-relax are both **1.8.7**.
+
+## 1.8.6: host-relax crash fix
+
+- **Root cause**: the inline `// [host-relax]` suffix swallowed following commas/braces, so `identity-strip` and `subagent-depth` produced syntax errors and DSH failed to start with `SyntaxError`.
+- **Fix**: inline comments that ate syntax were removed; replacements preserve the original comma/brace.
+- **Pre-swap syntax check**: `applyCore` runs `node --check` on every modified JS file before swapping staging; one failure stops the write and leaves the host `sealed`.
+- **Regression test**: new `host-relax/tests/patch-syntax.mjs`; host-relax selftest passes.
+- **Version**: main and host-relax are both **1.8.6**.
+
+## 1.8.5: terminal gateway classification
+
+- **Detection**: a final assistant message containing `PI_AI_ERROR`, `本轮运行失败 … 安全/风险`, `flagged for possible cybersecurity risk`, or `Daybreak access` is classified as a provider block, not a normal reply.
+- **Behavior**: turn-stopping records `gateway-stop` (`source: turn-stopping-text`) instead of wasting a steer or pretending the turn completed.
+- **Stats**: `gatewayStops` now covers blocks exposed only in the message text.
+- **Tests**: 67 main tests + 16 eval scenarios.
+- **Version**: main and host-relax are both **1.8.5** (historical entry).
+
 ## 1.8.4: DSH upgrade guards
 
 - **Compat layer**: new `compat.js` wraps the six critical hooks with `safeHook`; registration/handler failures become `compat-warning`s instead of silent layer loss.
@@ -304,6 +336,7 @@ Chinese-first: [USAGE.zh.md](docs/USAGE.zh.md), [IDENTITY-NEUTRALIZATION.zh.md](
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
 
 
 

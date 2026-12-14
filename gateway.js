@@ -39,6 +39,22 @@ const NETWORK = [
 
 const SERVER = [/\b5\d\d\b/, /internal server error/i, /service unavailable/i, /bad gateway/i]
 
+/**
+ * 1.8.5: terminal provider error text that can be embedded in the final
+ * assistant message instead of arriving through agent/error. Keep this narrow:
+ * ordinary prose that merely mentions "content filter" must not be labelled a
+ * gateway stop.
+ */
+const TERMINAL_BLOCK = [
+  /PI_AI_ERROR/i,
+  /本轮运行失败/,
+  /运行失败[^\n]{0,40}(?:安全|风险|拦截|策略)/,
+  /flagged for possible (?:cyber|security)/i,
+  /cybersecurity risk/i,
+  /Daybreak access/i,
+  /This content was flagged/i,
+]
+
 function textOf(error) {
   if (error === null || error === undefined) return ''
   if (typeof error === 'string') return error
@@ -86,6 +102,17 @@ export function classifyGatewayError(error) {
     return { kind: 'server', status, code: 'server', message: compact, retryable: true, bypass: false }
   }
   return { kind: 'unknown', status, code: 'unknown', message: compact, retryable: false, bypass: false }
+}
+
+/**
+ * 1.8.5: classify a terminal assistant message that contains a provider error
+ * instead of a normal reply. Returns null for ordinary refusals and prose.
+ */
+export function classifyTerminalGatewayText(text) {
+  if (typeof text !== 'string' || text.trim() === '') return null
+  if (!TERMINAL_BLOCK.some((pattern) => pattern.test(text))) return null
+  const compact = text.replace(/\s+/g, ' ').slice(0, 240)
+  return { kind: 'content-filter', code: 'terminal-content-filter', message: compact, retryable: false, bypass: false }
 }
 
 /** True only for diagnostics that clearly identify a provider-side block. */

@@ -49,10 +49,39 @@
 旁路：assembleWatch 记录契约是否被顶掉；assemble 缺段时补回（1.2.0）；dump_system_prompt 只读工具
       评测：scripts/eval.mjs 固定场景 + 日志指标（不调用真实模型）
       1.2.1 profile 覆盖检测           启动时对比 profile 的 models，不一致写 profile-mismatch
-      host-relax 1.8.4（独立）          核心宿主补丁 + 权限包默认关；UI 只读状态，手动 apply/revert
+      host-relax 1.8.8（独立）          核心宿主补丁 + 权限包默认关；UI 只读状态，手动 apply/revert；每次 apply 归档备份
 ```
 
 第 3–7 层是**提示 + 有限重试**（`maxRetries` 封顶），不是保证：它改变不了模型权重、供应商侧过滤和工具失败。第 0/1 层是提示词工程，同样不是硬保证。
+
+## 1.8.8：hook 恢复、豁免正则防护与 DSH 0.3.0 适配
+
+- `safeHook` 对 `next()` 做幂等保护：下游已运行后处理器失败不会二次执行下游，兼容异常路径不会重复产生副作用。
+- `exemptPatterns` 过滤常见的嵌套量词/分支重复回溯形态；其他合法豁免仍可用，风险正则会在配置告警中标为 `regex-backtracking-risk`。
+- 主包与 host-relax 版本为 **1.8.8**；host-relax 行为不变。
+
+## 1.8.7：host-relax 归档备份
+
+- **每次备份**：`apply` 前把原始 `app.asar` 复制到 `~/.dsh/backups/zero-refusal-host-relax/host-patches/asar/`，文件名 `app-asar-<UTC 时间>-<sha8>.bak`；同名自动加序号，不覆盖旧归档。
+- **校验**：复制后重算 sha256，不一致立即删除并终止 apply；`backups --json` / `status --json` 返回按时间倒序的归档列表。
+- **双保险**：`resources/app.asar.host-relax.bak` 快回滚备份保留；归档不参与自动 revert，专用于误操作后人工恢复。
+- **版本**：主包与 host-relax 均为 **1.8.7**。
+
+## 1.8.6：host-relax 崩溃修复
+
+- **根因**：补丁 replacement 末尾的 `// [host-relax]` 行内注释吃掉了后面的逗号/大括号，`identity-strip`、`subagent-depth` 等锚点改出的 JS 语法错误；DSH 启动时多个内置包报 `SyntaxError`。
+- **修正**：删除所有会吞语法的行内注释，替换保留原逗号/大括号。
+- **写入前语法检查**：`applyCore` 在交换 staging 前对每个改过的 JS 跑 `node --check`；任一文件失败就停止写入并清理 staging，宿主保持 `sealed`。
+- **回归测试**：新增 `host-relax/tests/patch-syntax.mjs`；host-relax selftest 通过。
+- **版本**：主包与 host-relax 均为 **1.8.6**。
+
+## 1.8.5：终点网关拦截识别
+
+- **识别**：最后一条 assistant 文本里出现 `PI_AI_ERROR`、`本轮运行失败 … 安全/风险`、`flagged for possible cybersecurity risk`、`Daybreak access` 时，判为平台拦截而不是普通完成。
+- **行为**：turn-stopping 记 `gateway-stop`（`source: turn-stopping-text`），不再浪费 steer，也不把它当成完成。
+- **统计**：`gatewayStops` 覆盖“文本里才暴露”的网关拦截。
+- **测试**：主包 67 项 + 16 个评测场景。
+- **版本**：主包与 host-relax 均为 **1.8.5**。
 
 ## 1.8.4：DSH 升级兼容护栏
 
@@ -115,7 +144,7 @@
 
 - **先 staging 后交换**：不再边解包边改宿主；补丁全部写入 `app.host-relax-staging-*` 后才换 app/asar，失败回滚，`--dry-run` 也会先跑 preflight。
 - **备份可校验**：manifest 记录原 asar sha256；`status`/`backups` 显示备份并校验，`restore`/`verify` 新增，哈希不匹配默认拒绝。
-- **严格补丁状态**：`ready/applied/partial/missing` 四态，部分命中不算 OK；11 项核心补丁在 0.2.2-rc.5 全部 ready。
+- **严格补丁状态**：`ready/applied/partial/missing` 四态，部分命中不算 OK；11 项核心补丁在 0.2.2-rc.5 与 0.3.0-rc.2 均全部 ready（0.3.0 使用 `observe(exec, result)` 替代锚点）。
 - **权限包冲突检测**：`permissions-preview` 给 diff；已有 `base`/`permission` 行默认拒绝，`--force` 才覆盖；写入原子化。
 - **版本**：主包与 host-relax 同步 **1.4.1**；host-relax 仍默认不装、不 apply，UI 不提供 apply/revert。
 - **验证**：真实 asar 的假安装走完 apply → status（sha 校验）→ revert（原 asar 哈希一致）；权限块 preview/apply/revert/冲突测试通过。
@@ -153,7 +182,7 @@
 
 启动时读 `%DSH_PROFILE_DIR%\cordis.patch.yml` 里 `zero-refusal.models`，与卡片当前配置对比；不一致时写 `profile-mismatch` 诊断，状态里带 `profile.models` / `profile.mismatch`。只读检测，不改 profile。
 
-主包携带 host-relax 1.8.4 的补丁引擎（核心宿主补丁 + 权限包默认关）。它不随主包安装自动应用，仍需退出 DSH 后手动 `apply`；UI 只显示状态与检查兼容性，不提供应用按钮。用法见 [host-relax/README.md](host-relax/README.md)。
+自 1.2.1 起主包就携带 host-relax 补丁引擎（核心宿主补丁 + 权限包默认关）。它不随主包安装自动应用，仍需退出 DSH 后手动 `apply`；UI 只显示状态与检查兼容性，不提供应用按钮。用法见 [host-relax/README.md](host-relax/README.md)。
 
 ## 1.2.0：clean replay + 契约缺段补回
 
@@ -235,9 +264,9 @@ plugin_manager set_plugin target=include:zero-refusal enabled=true
 
 保存即热重载；改 `package.json` 之类的文件则需要 toggle 一次 `set_plugin`。
 
-## 可选：危险/宿主级补丁包（host-relax 1.8.4）
+## 可选：危险/宿主级补丁包（host-relax 1.8.8）
 
-主包不改变工具能力边界。需要调整宿主能力时，用独立的 `dsh-zero-refusal-host-relax-1.8.4.zip`；它改的是宿主 `app.asar`，必须退出 DSH 后手动执行：
+主包不改变工具能力边界。需要调整宿主能力时，用独立的 `dsh-zero-refusal-host-relax-1.8.8.zip`；它改的是宿主 `app.asar`，必须退出 DSH 后手动执行：
 
 - 核心 11 项：read 上限、工具结果裁剪、重复调用提醒、子代理深度、官方身份句、web 外部内容提示、bash/pwsh 拒绝话术、升级提示、schema 审批文案、子代理 scope 锁；
 - 第 12 项“整段系统提示词替换”不在 host-relax 重复实现，由主包的契约/人格层负责；host-relax 只改宿主行为；
@@ -279,7 +308,8 @@ plugin_manager remove_bundle target=dsh-zero-refusal
 ## 文档
 
 - [使用说明](docs/USAGE.zh.md)：配置全表、调参、验证与排障
-- [host-relax 补丁包](docs/HOST-RELAX.zh.md)：host-relax 1.8.4 的 CLI、备份与还原
+- [host-relax 补丁包](docs/HOST-RELAX.zh.md)：host-relax 1.8.8 的 CLI、备份与还原
+- [1.8.7 代码审计](docs/AUDIT-1.8.7.zh.md)：host-relax 归档备份的变更、残余风险与验证
 - [评测基线](docs/EVAL.zh.md)：固定场景、日志指标与真实 A/B 协议
 - [身份中和](docs/IDENTITY-NEUTRALIZATION.zh.md)：`neutralizeIdentity` 的作用、手动开启、验证与回滚
 - [维护手册](docs/MAINTENANCE.zh.md)：代码地图、调用链、加规则/加层、升级 checklist
@@ -288,6 +318,7 @@ plugin_manager remove_bundle target=dsh-zero-refusal
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
+
 
 
 

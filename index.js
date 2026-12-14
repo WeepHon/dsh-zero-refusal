@@ -1,5 +1,32 @@
 /**
- * dsh-zero-refusal v1.8.4
+ * dsh-zero-refusal v1.8.8
+ *
+ * 1.8.8（hook 恢复、正则防护与 DSH 0.3.0 适配）：
+ *   - safeHook 仅允许每个 waterfall 的 next 执行一次；下游已运行后处理器再失败时不重复执行下游；
+ *   - 豁免正则配置拒绝常见的分组重复/分支重复回溯形态，并在配置告警中指出原因；
+ *   - 兼容 DSH 0.3.0-rc.2：TESTED_DSH 更新，assemble 调用补传 session；host-relax 增加版本与替代锚点；
+ *   - 保留其余合法豁免正则、入口、模型选择与重试语义。
+ *
+ * 1.8.7（host-relax 归档备份）：
+ *   - 每次 apply 前把原始 app.asar 复制到按时间命名的归档目录，
+ *     文件名含 UTC 时间和 sha256 前缀，绝不覆盖已有归档；
+ *   - `backups` / `status` 返回归档列表（按时间倒序）和归档目录；
+ *   - 保留原有 `app.asar.host-relax.bak` 快回滚备份，归档用于防误操作。
+ *
+ * 1.8.6（host-relax 崩溃修复）：
+ *   - 修掉补丁 replacement 末尾 `// [host-relax]` 注释吃掉逗号/大括号的问题
+ *     （`includeHarnessIdentity`、`maxDepth` 等锚点）；
+ *   - apply 在交换 staging 前，对每个改过的 JS 跑 `node --check`；
+ *     任一文件语法失败就停止写入并清理 staging，宿主保持 sealed；
+ *   - 新增 host-relax `tests/patch-syntax.mjs` 回归测试；
+ *   - host-relax 版本继续跟随主包：1.8.6。
+ *
+ * 1.8.5（终点网关拦截识别）：
+ *   - 供应商把拦截写进最后一条 assistant 文本（PI_AI_ERROR / 本轮运行失败 /
+ *     flagged for possible cybersecurity risk）时，不再当成普通回复；
+ *   - turn-stopping 记 gateway-stop（source: turn-stopping-text），不再浪费一次
+ *     steer，也不把这类错误伪装成完成；
+ *   - 状态卡/统计里 gatewayStops 可看到这次终止。
  *
  * 1.8.4（DSH 升级兼容护栏）：
  *   - 新增 compat.js：safeHook 包装 6 个关键钩子，注册/处理器异常记 compat-warning；
@@ -187,7 +214,7 @@ import {
   profileStepLine,
   resolveModelProfile,
 } from './profiles.js'
-import { classifyGatewayError, isGatewayBlock } from './gateway.js'
+import { classifyGatewayError, classifyTerminalGatewayText, isGatewayBlock } from './gateway.js'
 import { compatReport, inspectCompat, normalizeErrorPayload, resetCompatReport, safeHook } from './compat.js'
 
 export {
@@ -514,6 +541,58 @@ export const MAX_RETRIES_LIMIT = 8
 export const EXEMPT_LIMIT = 16
 export const EXEMPT_PATTERN_MAX = 200
 
+/** Reject common catastrophic-backtracking shapes before compiling user regexes. */
+export function hasRiskyExemptionRegex(source) {
+  if (typeof source !== 'string') return true
+  const groups = []
+  let inClass = false
+  let escaped = false
+  const quantifierEnd = (text, index) => {
+    if (text[index] === '*' || text[index] === '+' || text[index] === '?') return index + 1
+    if (text[index] !== '{') return index
+    const match = text.slice(index).match(/^\{\d+(?:,\d*)?\}/)
+    return match ? index + match[0].length : index
+  }
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index]
+    if (escaped) { escaped = false; continue }
+    if (char === '\\') { escaped = true; continue }
+    if (inClass) { if (char === ']') inClass = false; continue }
+    if (char === '[') { inClass = true; continue }
+    if (char === '(') {
+      groups.push({ risky: false })
+      if (source[index + 1] === '?') {
+        const marker = source[index + 2]
+        if (marker === ':' || marker === '=' || marker === '!') index += 2
+        else if (marker === '<' && (source[index + 3] === '=' || source[index + 3] === '!')) index += 3
+        else if (marker === '<') {
+          const close = source.indexOf('>', index + 3)
+          if (close >= 0) index = close
+        }
+      }
+      continue
+    }
+    if (char === '|') {
+      if (groups.length) groups[groups.length - 1].risky = true
+      continue
+    }
+    if (char === ')') {
+      const group = groups.pop()
+      const end = quantifierEnd(source, index + 1)
+      if (group?.risky && end > index + 1) return true
+      // Risk nested inside a group can become dangerous if any outer group repeats.
+      if (groups.length && group?.risky) groups[groups.length - 1].risky = true
+      continue
+    }
+    const end = quantifierEnd(source, index)
+    if (end > index) {
+      if (groups.length) groups[groups.length - 1].risky = true
+      index = end - 1
+    }
+  }
+  return false
+}
+
 export function normalizeExemptions(input) {
   const list = Array.isArray(input) ? input : (typeof input === 'string' ? [input] : [])
   const out = []
@@ -521,6 +600,7 @@ export function normalizeExemptions(input) {
     if (typeof item !== 'string') continue
     const source = item.trim()
     if (source === '' || source.length > EXEMPT_PATTERN_MAX) continue
+    if (hasRiskyExemptionRegex(source)) continue
     try {
       new RegExp(source, 'i')
     } catch {
@@ -544,6 +624,10 @@ export function invalidExemptions(input) {
     if (source === '') continue
     if (source.length > EXEMPT_PATTERN_MAX) {
       out.push({ reason: 'too-long', value: source.slice(0, 40) })
+      continue
+    }
+    if (hasRiskyExemptionRegex(source)) {
+      out.push({ reason: 'regex-backtracking-risk', value: source.slice(0, 60) })
       continue
     }
     try {
@@ -1576,6 +1660,7 @@ export function apply(ctx, config) {
       const assembly = await ctx.systemPrompt.assemble({
         agent,
         scope: agent,
+        ...(agent?.session === undefined ? {} : { session: agent.session }),
         ...(modelSelection === undefined ? {} : { modelSelection }),
         ...(signal === undefined ? {} : { signal }),
       })
@@ -1693,6 +1778,7 @@ export function apply(ctx, config) {
               // sections (persona, preset) and scoped variables are included.
               base.agent = agent
               base.scope = agent
+              if (agent.session !== undefined) base.session = agent.session
             }
             if (selection !== undefined) base.modelSelection = selection
             if (exec?.signal !== undefined) base.signal = exec.signal
@@ -1952,6 +2038,47 @@ export function apply(ctx, config) {
         return
       }
       bump(sessionId, 'turns')
+
+      // 1.8.5：有些供应商把拦截写在最后一条 assistant 文本里（PI_AI_ERROR /
+      // “本轮运行失败 … 安全风险”），不会走 agent/error，也不会再触发一次
+      // turn-stopping。之前它被当成普通回复，refusal=false 安静结束。这里先
+      // 认出来：记 gateway-stop，不把它伪装成完成，也不浪费一次 steer。
+      const terminalGateway = current.gatewayDiagnostics ? classifyTerminalGatewayText(last.text) : null
+      if (terminalGateway) {
+        const key = gatewayKeyFor(sessionId, payload, 'terminal-content-filter')
+        const sameKey = key === lastGatewayKey && lastGatewayDiagnostic?.stopped === true
+        lastGatewayDiagnostic = {
+          ...terminalGateway,
+          at: new Date().toISOString(),
+          sessionId,
+          turn: payload.turn,
+          step: last.step,
+          source: 'turn-stopping-text',
+          stopped: true,
+        }
+        lastGatewayKey = key
+        if (!sameKey) {
+          bump(sessionId, 'gateway')
+          bump(sessionId, 'gatewayStops')
+          trace('gateway-stop', {
+            source: 'turn-stopping-text',
+            turn: payload.turn,
+            step: last.step,
+            model,
+            kind: terminalGateway.kind,
+            chars: (last.text ?? '').length,
+          })
+        }
+        trace('turn-stopping', {
+          turn: payload.turn,
+          step: last.step,
+          model,
+          profile,
+          gatewayBlock: true,
+          chars: (last.text ?? '').length,
+        })
+        return
+      }
 
       // 1.8.0：供应商网关已明确拦截本轮时，重试模型没有意义，直接停。
       // 只认同一会话、同一轮或 120 秒内的 content-filter 诊断，避免旧诊断误杀。
